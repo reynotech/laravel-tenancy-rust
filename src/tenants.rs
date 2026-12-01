@@ -6,9 +6,18 @@ use crate::config::{CENTRAL_CONNECTION, TenancyConfig};
 use crate::events::{TenantCreated, TenantDeleted};
 use crate::models::{Domain, Tenant};
 use crate::tenancy::Tenancy;
+use laravel::db::Json;
 use laravel::db::{self, sqlx::AssertSqlSafe};
-use laravel::model::create;
+use laravel::model::{create, update};
+use laravel::time::Timestamp;
 use laravel_database::db::migrations::Migrator;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+/// Key of the `data` entry that names a tenant's own database.
+pub const DATABASE_NAME_KEY: &str = "tenancy_db_name";
+/// Key of the `data` entry that marks a tenant as down for maintenance.
+pub const MAINTENANCE_KEY: &str = "maintenance_mode";
 
 /// Ids end up inside `CREATE DATABASE`, which cannot be parameterised.
 pub(crate) fn assert_safe(id: &str) -> laravel::Result<()> {
@@ -23,6 +32,108 @@ pub(crate) fn assert_safe(id: &str) -> laravel::Result<()> {
     }
 }
 
+/// What to create: every part is optional except that an id must be given or generated.
+#[derive(Clone, Debug, Default)]
+pub struct NewTenant {
+    id: Option<String>,
+    domains: Vec<String>,
+    data: Map<String, Value>,
+    pending: bool,
+}
+
+impl NewTenant {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Use this id instead of generating one.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn domain(mut self, domain: impl Into<String>) -> Self {
+        self.domains.push(domain.into());
+        self
+    }
+
+    #[must_use]
+    pub fn domains<I, D>(mut self, domains: I) -> Self
+    where
+        I: IntoIterator<Item = D>,
+        D: Into<String>,
+    {
+        self.domains.extend(domains.into_iter().map(Into::into));
+        self
+    }
+
+    /// An entry of the tenant's `data`. `tenancy_db_name` and `maintenance_mode` have their own
+    /// methods and are refused here.
+    #[must_use]
+    pub fn with(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
+        self.data.insert(
+            key.into(),
+            serde_json::to_value(value).unwrap_or(Value::Null),
+        );
+        self
+    }
+
+    /// Give the tenant a database of its own name instead of `prefix + id + suffix`
+    /// (`tenancy_db_name` in PHP). The name cannot start with `database_prefix`, so it can never
+    /// collide with a generated name, and no other tenant may use it.
+    #[must_use]
+    pub fn database_name(mut self, name: impl Into<String>) -> Self {
+        self.data
+            .insert(DATABASE_NAME_KEY.to_owned(), Value::String(name.into()));
+        self
+    }
+
+    /// Create the tenant in the pending pool: provisioned and migrated, but invisible to
+    /// identification until [`Tenants::pull_pending`] hands it out.
+    #[must_use]
+    pub fn pending(mut self) -> Self {
+        self.pending = true;
+        self
+    }
+}
+
+/// A database name must be a plain identifier, away from the names the package generates.
+async fn check_database_name(config: &TenancyConfig, name: &str) -> laravel::Result<()> {
+    let bad = |reason| Err(Error::InvalidDatabaseName(name.to_owned(), reason).into());
+    if name.is_empty() || name.len() > 63 {
+        return bad("it must be 1 to 63 characters");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return bad("it may only contain letters, numbers, `_` and `-`");
+    }
+    if name.starts_with(&config.database_prefix) {
+        return bad(
+            "it cannot start with the configured database prefix, which is for generated names",
+        );
+    }
+    // Tenants that name their own database are few, so scanning them beats a JSON-path query
+    // that every supported database spells differently.
+    let named = Tenancy::central(async {
+        Tenant::query()
+            .filter(Tenant::data.is_not_null())
+            .get()
+            .await
+    })
+    .await?;
+    let taken = named
+        .iter()
+        .find(|tenant| tenant.get::<String>(DATABASE_NAME_KEY).as_deref() == Some(name));
+    if taken.is_some() {
+        return bad("another tenant already uses it");
+    }
+    Ok(())
+}
+
 pub struct Tenants;
 
 impl Tenants {
@@ -31,29 +142,55 @@ impl Tenants {
     /// All or nothing: if any step fails after the tenant row exists, the tenant is deleted
     /// again (row, domains, database) and the original error is returned.
     pub async fn create(id: &str, domains: &[&str]) -> laravel::Result<Tenant> {
-        assert_safe(id)?;
-        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        Self::create_with(NewTenant::new().id(id).domains(domains.iter().copied())).await
+    }
 
-        let existing = Tenancy::central(async {
-            Tenant::query()
-                .filter(Tenant::id.eq(id.to_owned()))
-                .first()
-                .await
-        })
-        .await?;
-        if existing.is_some() {
-            return Err(Error::TenantExists(id.to_owned()).into());
+    /// Create a tenant whose id comes from `TenancyConfig::id_generator`.
+    pub async fn create_generated(domains: &[&str]) -> laravel::Result<Tenant> {
+        Self::create_with(NewTenant::new().domains(domains.iter().copied())).await
+    }
+
+    /// Create a tenant from a [`NewTenant`]. See [`create`](Self::create) for the guarantees.
+    pub async fn create_with(new: NewTenant) -> laravel::Result<Tenant> {
+        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        if new.data.contains_key(MAINTENANCE_KEY) {
+            return Err(Error::ReservedDataKey(MAINTENANCE_KEY.to_owned()).into());
+        }
+        if let Some(Value::String(name)) = new.data.get(DATABASE_NAME_KEY) {
+            check_database_name(&config, name).await?;
+        } else if new.data.contains_key(DATABASE_NAME_KEY) {
+            return Err(Error::InvalidDatabaseName(String::new(), "it must be a string").into());
         }
 
-        // Only a tenant we inserted ourselves is ours to clean up.
-        let tenant =
-            Tenancy::central(async { create!(Tenant { id: id.to_owned() }).await }).await?;
+        // An id that was asked for is used as is; a generated one is retried on a collision.
+        let (id, tenant) = match &new.id {
+            Some(id) => (id.clone(), Self::insert(&new, id).await?),
+            None => {
+                let mut attempt = 0;
+                loop {
+                    let id = config.id_generator.generate().ok_or(Error::NoIdGenerator)?;
+                    match Self::insert(&new, &id).await {
+                        Ok(tenant) => break (id, tenant),
+                        Err(error)
+                            if attempt < 4
+                                && error
+                                    .downcast_ref::<Error>()
+                                    .is_some_and(|e| matches!(e, Error::TenantExists(_))) =>
+                        {
+                            attempt += 1;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        };
+        let id = id.as_str();
 
         let provisioned = async {
             Tenancy::central(async {
-                for domain in domains {
+                for domain in &new.domains {
                     create!(Domain {
-                        domain: (*domain).to_owned(),
+                        domain: domain.clone(),
                         tenant_id: id.to_owned()
                     })
                     .await?;
@@ -76,6 +213,219 @@ impl Tenants {
 
         laravel::event::dispatch(TenantCreated(tenant.clone())).await?;
         Ok(tenant)
+    }
+
+    /// Insert the tenant row, refusing an id that exists. Only a tenant inserted here is ours to
+    /// clean up later.
+    async fn insert(new: &NewTenant, id: &str) -> laravel::Result<Tenant> {
+        assert_safe(id)?;
+        let exists = Tenancy::central(async {
+            Tenant::query()
+                .filter(Tenant::id.eq(id.to_owned()))
+                .first()
+                .await
+        })
+        .await?
+        .is_some();
+        if exists {
+            return Err(Error::TenantExists(id.to_owned()).into());
+        }
+        let data = (!new.data.is_empty()).then(|| Json(Value::Object(new.data.clone())));
+        let pending_since = new.pending.then(Timestamp::now);
+        Tenancy::central(async {
+            create!(Tenant {
+                id: id.to_owned(),
+                data,
+                pending_since
+            })
+            .await
+        })
+        .await
+    }
+
+    // ---- data
+
+    /// The tenant, if it exists.
+    pub async fn find(id: &str) -> laravel::Result<Option<Tenant>> {
+        Tenancy::central(async {
+            Tenant::query()
+                .filter(Tenant::id.eq(id.to_owned()))
+                .first()
+                .await
+        })
+        .await
+    }
+
+    /// A value from a tenant's `data`.
+    pub async fn get<T: serde::de::DeserializeOwned>(
+        id: &str,
+        key: &str,
+    ) -> laravel::Result<Option<T>> {
+        Ok(Self::find(id).await?.and_then(|tenant| tenant.get(key)))
+    }
+
+    /// Set an entry of a tenant's `data`. It is a read-modify-write: two writers racing on the
+    /// same tenant can overwrite each other's change. `tenancy_db_name` and `maintenance_mode`
+    /// have dedicated methods and are refused here: changing them would repoint or stop a tenant.
+    pub async fn set(id: &str, key: &str, value: impl Serialize) -> laravel::Result<()> {
+        if key == DATABASE_NAME_KEY || key == MAINTENANCE_KEY {
+            return Err(Error::ReservedDataKey(key.to_owned()).into());
+        }
+        let value =
+            serde_json::to_value(value).map_err(|error| laravel::Error::msg(error.to_string()))?;
+        Self::edit_data(id, |data| {
+            data.insert(key.to_owned(), value);
+        })
+        .await
+    }
+
+    /// Remove an entry of a tenant's `data`.
+    pub async fn forget(id: &str, key: &str) -> laravel::Result<()> {
+        if key == DATABASE_NAME_KEY || key == MAINTENANCE_KEY {
+            return Err(Error::ReservedDataKey(key.to_owned()).into());
+        }
+        Self::edit_data(id, |data| {
+            data.remove(key);
+        })
+        .await
+    }
+
+    async fn edit_data(
+        id: &str,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) -> laravel::Result<()> {
+        let mut tenant = Self::find(id)
+            .await?
+            .ok_or_else(|| Error::NoSuchTenant(id.to_owned()))?;
+        let mut data = match tenant.data.take() {
+            Some(Json(Value::Object(map))) => map,
+            _ => Map::new(),
+        };
+        change(&mut data);
+        let data = Some(Json(Value::Object(data)));
+        Tenancy::central(async { update!(tenant { data }).await }).await
+    }
+
+    // ---- maintenance
+
+    /// Put a tenant in maintenance mode (`tenants:down`). Requests through
+    /// `check_tenant_for_maintenance_mode` get a 503 until [`up`](Self::up).
+    pub async fn down(id: &str, retry_after: Option<u32>) -> laravel::Result<()> {
+        let mode = serde_json::json!({ "since": Timestamp::now().to_string(), "retry_after": retry_after });
+        Self::edit_data(id, |data| {
+            data.insert(MAINTENANCE_KEY.to_owned(), mode);
+        })
+        .await
+    }
+
+    /// Take a tenant out of maintenance mode (`tenants:up`).
+    pub async fn up(id: &str) -> laravel::Result<()> {
+        Self::edit_data(id, |data| {
+            data.remove(MAINTENANCE_KEY);
+        })
+        .await
+    }
+
+    // ---- pending pool
+
+    /// Create `count` tenants ahead of time, with generated ids, migrated and ready.
+    pub async fn create_pending(count: usize) -> laravel::Result<Vec<Tenant>> {
+        let mut created = Vec::with_capacity(count);
+        for _ in 0..count {
+            created.push(Self::create_with(NewTenant::new().pending()).await?);
+        }
+        Ok(created)
+    }
+
+    pub async fn pending_count() -> laravel::Result<usize> {
+        Tenancy::central(async {
+            Tenant::query()
+                .filter(Tenant::pending_since.is_not_null())
+                .count()
+                .await
+        })
+        .await
+        .map(|count| count as usize)
+    }
+
+    /// Hand out a pending tenant, attaching `domains` to it, or `None` when the pool is empty.
+    /// Claiming is a single `UPDATE ... WHERE pending_since IS NOT NULL`, so two callers never
+    /// get the same tenant.
+    pub async fn pull_pending(domains: &[&str]) -> laravel::Result<Option<Tenant>> {
+        let candidates = Tenancy::central(async {
+            Tenant::query()
+                .filter(Tenant::pending_since.is_not_null())
+                .order_by("pending_since")
+                .limit(10)
+                .get()
+                .await
+        })
+        .await?;
+        for candidate in candidates {
+            let id = candidate.id.clone();
+            let claimed = Tenancy::central(async {
+                update!(Tenant::query().filter(
+                    Tenant::id.eq(id.clone()) & Tenant::pending_since.is_not_null()
+                ) {
+                    pending_since: None::<Timestamp>,
+                })
+                .await
+            })
+            .await?;
+            if claimed == 0 {
+                continue; // someone else got it
+            }
+            crate::resolvers::forget_cached().await?;
+            let attached = Tenancy::central(async {
+                for domain in domains {
+                    create!(Domain {
+                        domain: (*domain).to_owned(),
+                        tenant_id: id.clone()
+                    })
+                    .await?;
+                }
+                Ok::<_, laravel::Error>(())
+            })
+            .await;
+            if let Err(error) = attached {
+                // Put it back rather than hand out a tenant without the domains it was asked for.
+                let _ = Tenancy::central(async {
+                    update!(Tenant::query().filter(Tenant::id.eq(id.clone())) {
+                        pending_since: Some(Timestamp::now()),
+                    })
+                    .await
+                })
+                .await;
+                return Err(error);
+            }
+            return Self::find(&id).await;
+        }
+        Ok(None)
+    }
+
+    /// Delete pending tenants, all of them or only those waiting longer than `older_than`.
+    /// Returns how many were deleted.
+    pub async fn clear_pending(older_than: Option<std::time::Duration>) -> laravel::Result<usize> {
+        let pending = Tenancy::central(async {
+            Tenant::query()
+                .filter(Tenant::pending_since.is_not_null())
+                .get()
+                .await
+        })
+        .await?;
+        let cutoff = older_than.map(|age| Timestamp::now() - age);
+        let mut deleted = 0;
+        for tenant in pending {
+            let old_enough = match (cutoff, tenant.pending_since) {
+                (Some(cutoff), Some(since)) => since <= cutoff,
+                _ => true,
+            };
+            if old_enough {
+                Self::delete(&tenant.id).await?;
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
     }
 
     /// Delete the tenant: its connection, its database, its domains and its row
@@ -126,7 +476,8 @@ impl Tenants {
         if config.is_sqlite() {
             return Ok(());
         }
-        let sql = format!("CREATE DATABASE {}", config.quote_database(id));
+        let database = Tenancy::database_name(config, id).await?;
+        let sql = format!("CREATE DATABASE {}", config.quote_name(&database));
         db::connection(CENTRAL_CONNECTION)?
             .query(AssertSqlSafe(sql))
             .unprepared()
@@ -137,8 +488,9 @@ impl Tenants {
     /// `DROP DATABASE IF EXISTS`, or delete the SQLite file.
     pub async fn drop_database(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
         assert_safe(id)?;
+        let database = Tenancy::database_name(config, id).await?;
         if config.is_sqlite() {
-            if let Some(path) = config.sqlite_path(id) {
+            if let Some(path) = config.sqlite_path_of(&database) {
                 match std::fs::remove_file(path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                         return Err(laravel::Error::msg(error.to_string()));
@@ -148,7 +500,7 @@ impl Tenants {
             }
             return Ok(());
         }
-        let sql = format!("DROP DATABASE IF EXISTS {}", config.quote_database(id));
+        let sql = format!("DROP DATABASE IF EXISTS {}", config.quote_name(&database));
         db::connection(CENTRAL_CONNECTION)?
             .query(AssertSqlSafe(sql))
             .unprepared()
@@ -162,7 +514,7 @@ impl Tenants {
         id: &str,
         starting: impl FnMut(&str),
     ) -> laravel::Result<usize> {
-        let name = Tenancy::register_connection(config, id);
+        let name = Tenancy::ensure_connection(config, id).await?;
         let migrator = Migrator {
             connection: db::connection(&name)?,
             migrations: &config.tenant_migrations,

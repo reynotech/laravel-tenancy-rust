@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (90 entries):** ✅ 32 · 🟡 17 · ⬜ 36 · ⛔ 5
+**Summary (91 entries):** ✅ 35 · 🟡 18 · ⬜ 33 · ⛔ 5
 
-Tests: 104 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 124 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -56,16 +56,17 @@ Tests: 104 integration tests (isolation, nested scopes, rollback, delete with op
 | ✅ | TenantDatabaseManagers: PostgreSQL (CREATE/DROP DATABASE) |  | Tested on PostgreSQL 17 (Quay `tenancy-postgres`). Finding: `DROP DATABASE` fails with *being accessed by other users* while the tenant's pool is open; `delete` closes the pool first and a test covers it. |
 | ⬜ | Deleting while other workers hold sessions | P2 | `delete` only closes this process's pool. Sessions from other processes can block the `DROP` on PostgreSQL; consider `DROP DATABASE ... WITH (FORCE)` (PG 13+) behind an option. |
 | ⬜ | Per-tenant database user / schema-per-tenant managers | P3 |  |
-| 🟡 | DatabaseConfig (per-tenant db name/user/password) | P2 | Only a global prefix, suffix and URL template; per-tenant overrides are missing. |
+| 🟡 | DatabaseConfig (per-tenant db name/user/password) | P3 | Per-tenant database **name** is done (`NewTenant::database_name`, `tenancy_db_name`): validated (plain identifier, 1 to 63 chars, cannot start with the generated prefix, unique among tenants), used for create, migrate, connect and drop, re-read after a restart. Per-tenant URL, host, user and password are deliberately not supported yet: an arbitrary URL in tenant data would let whoever edits it aim the server at any host or file. |
 | ⬜ | TenantScope / ParentModelScope / BelongsToTenant (single-database) | P2 | The tenancy mode that is missing. Depends on whether `#[model]` supports global scopes. |
 | 🟡 | Concerns: CentralConnection / TenantConnection | P3 | `#[model(connection = "central")]` exists; an equivalent for tenant models is missing. |
-| ⬜ | Concerns: HasDomains / HasDatabase / HasDataColumn / HasInternalKeys | P2 | `HasDataColumn` (a JSON `data` column with virtual attributes) is the most used. |
-| ⬜ | Concerns: GeneratesIds + UniqueIdentifierGenerators (UUID, UUIDv7, ULID, hex, int, string) | P2 | The caller passes the id today. |
+| ✅ | Concerns: HasDataColumn |  | `tenants.data` is a nullable JSON object. `Tenant::get::<T>(key)`, `Tenants::get/set/forget`, and `NewTenant::with(key, value)` at creation. `set` is a read-modify-write (last writer wins). `tenancy_db_name` and `maintenance_mode` are reserved: they have dedicated methods because changing them would repoint or stop a tenant. Struct fields are not auto-mapped to data keys the way PHP virtual attributes are. |
+| ⬜ | Concerns: HasDomains / HasDatabase / HasInternalKeys | P3 | `HasDomains`: no `tenant.domains()` relation helper yet. |
+| ✅ | Concerns: GeneratesIds + UniqueIdentifierGenerators |  | `IdGenerator` (`TenancyConfig::id_generator`): `Uuid`, `Uuid7`, `Ulid`, `Hex(n)`, `Random(n)`, `Int`; `Tenants::create_generated`, retried on a collision. Every output is safe in a database name. A custom generator (the PHP `UniqueIdentifierGenerator` contract) is missing. |
 | ✅ | Concerns: ConvertsDomainsToLowercase |  | `creating`/`updating` model hooks on `Domain` + `normalize_domain` (lowercase, trim, no trailing dot); the request host and `central_domains` are normalized too. Bulk `insert`/updates skip hooks (documented). 9 tests. |
 | ✅ | Concerns: EnsuresDomainIsNotOccupied |  | The `Domain` `creating`/`updating` hooks raise the typed `Error::DomainOccupied` (409), also for a rename onto another tenant's domain, and `create` rolls back. Tested. |
 | ✅ | Domain uniqueness |  | Unique index + normalization: `ACME.test` and `acme.test` are the same domain. Tested on the 3 backends. |
-| ⬜ | Concerns: HasPending / pending tenants (+ Create/ClearPendingTenants commands) | P3 | Pool of pre-created tenants. |
-| ⬜ | Concerns: MaintenanceMode (+ Up/Down, CheckTenantForMaintenanceMode) | P3 |  |
+| ✅ | Concerns: HasPending / pending tenants (+ Create/ClearPendingTenants commands) |  | `NewTenant::pending`, `Tenants::create_pending/pull_pending/pending_count/clear_pending`, commands `tenants:pending:create` and `tenants:pending:clear`. Pulling is one conditional `UPDATE`, so concurrent callers never share a tenant (6 callers, 3 tenants, tested); a pull that cannot attach its domains returns the tenant to the pool. Pending tenants are not served by identification (`TenantIsPending`, 404). |
+| 🟡 | Concerns: MaintenanceMode (+ Up/Down, CheckTenantForMaintenanceMode) | P3 | `Tenants::down/up`, commands `tenants:down --retry` / `tenants:up`, and `check_tenant_for_maintenance_mode` (503). Missing: the `Retry-After` header (the stored value is not sent yet) and the secret bypass. |
 
 ## Resolvers
 
@@ -107,7 +108,7 @@ Tests: 104 integration tests (isolation, nested scopes, rollback, delete with op
 | 🟡 | tenants:migrate | P2 | Written and tested with `--tenants`. `--pretend`, `--force`, `--step` and parallel chunks are missing. |
 | ✅ | tenants:list |  | Tested. |
 | 🟡 | tenancy:install | P3 | Only prints the steps; PHP publishes config, routes and providers. |
-| ✅ | tenants:create (does not exist in PHP) |  | Extra in the port. Tested. |
+| ✅ | tenants:create (does not exist in PHP) |  | Extra in the port; the id is optional and falls back to the id generator. Also `tenants:pending:create`, `tenants:pending:clear`, `tenants:down`, `tenants:up`. Tested. |
 | ⬜ | tenants:run (run any command per tenant) + TenantAwareCommand | P2 | Needs a way to invoke a console command from code. |
 | ⬜ | tenants:seed | P2 |  |
 | ⬜ | tenants:migrate-fresh | P3 | The framework has `migrate:fresh`. |

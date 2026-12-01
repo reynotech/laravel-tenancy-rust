@@ -1,3 +1,4 @@
+use laravel::db::Json;
 use laravel::model::{Changes, Draft, Hooks, model};
 use laravel::time::Timestamp;
 
@@ -6,8 +7,25 @@ use laravel::time::Timestamp;
 pub struct Tenant {
     #[key]
     pub id: String,
+    /// Free-form attributes, a JSON object. Read them with [`Tenant::get`].
+    pub data: Option<Json<serde_json::Value>>,
+    /// Set while the tenant waits in the pending pool.
+    pub pending_since: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Tenant {
+    /// A value from the tenant's `data`, if it is there and has the shape asked for.
+    pub fn get<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let value = self.data.as_ref()?.0.get(key)?.clone();
+        serde_json::from_value(value).ok()
+    }
+
+    /// Whether the tenant is still in the pending pool.
+    pub fn is_pending(&self) -> bool {
+        self.pending_since.is_some()
+    }
 }
 
 /// A domain (or subdomain) that resolves to one tenant.

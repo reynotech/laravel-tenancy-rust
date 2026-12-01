@@ -7,6 +7,52 @@ use laravel::db::Migrations;
 /// connection with this name (usually pointing at the same database as its default connection).
 pub const CENTRAL_CONNECTION: &str = "central";
 
+/// How `Tenants::create_generated` makes an id (`UniqueIdentifierGenerator` in PHP). Every
+/// variant only produces characters that are safe in a database name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IdGenerator {
+    /// No generator: callers must pass an id.
+    #[default]
+    None,
+    /// A random UUID (v4).
+    Uuid,
+    /// A time-ordered UUID (v7).
+    Uuid7,
+    /// A ULID.
+    Ulid,
+    /// This many random hexadecimal digits (1 to 64).
+    Hex(usize),
+    /// This many random letters and digits.
+    Random(usize),
+    /// A random integer, written in decimal.
+    Int,
+}
+
+impl IdGenerator {
+    pub fn generate(self) -> Option<String> {
+        let hex = |digits: usize| {
+            let mut out = String::new();
+            while out.len() < digits {
+                out.push_str(&laravel::str::uuid().simple().to_string());
+            }
+            out.truncate(digits);
+            out
+        };
+        match self {
+            Self::None => None,
+            Self::Uuid => Some(laravel::str::uuid().to_string()),
+            Self::Uuid7 => Some(laravel::str::uuid7().to_string()),
+            Self::Ulid => Some(laravel::str::ulid().to_string()),
+            Self::Hex(digits) => Some(hex(digits.clamp(1, 64))),
+            Self::Random(length) => Some(laravel::str::random(length.clamp(1, 64))),
+            Self::Int => {
+                let number = u64::from_str_radix(&hex(15), 16).unwrap_or_default();
+                Some(number.to_string())
+            }
+        }
+    }
+}
+
 /// Called when a request cannot be tied to a tenant (`IdentificationMiddleware::$onFail` in PHP).
 /// Return a response to answer in place of the error, or the error to keep the default (a 404).
 /// Only identification failures reach it; misconfiguration and database errors do not.
@@ -52,6 +98,8 @@ pub struct TenancyConfig {
     pub request_data_query: Option<String>,
     /// What to do with a request that no tenant claims. `None` answers with the error (404).
     pub on_identification_failure: Option<OnIdentificationFailure>,
+    /// How ids are generated for tenants created without one.
+    pub id_generator: IdGenerator,
     /// Prefix of the runtime connection registered for each tenant.
     pub connection_prefix: String,
     /// Migrations that run once per tenant database (the PHP `database/migrations/tenant`).
@@ -67,6 +115,7 @@ impl Default for TenancyConfig {
             database_suffix: String::new(),
             tenant_url_template: String::new(),
             storage_disk: None,
+            id_generator: IdGenerator::None,
             resolver_cache_store: None,
             resolver_cache_ttl: std::time::Duration::from_secs(300),
             path_parameter: "tenant".into(),
@@ -100,6 +149,7 @@ impl TenancyConfig {
                 .get("TENANCY_DATABASE_URL")
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
+            id_generator: defaults.id_generator,
             resolver_cache_store: env.get("TENANCY_RESOLVER_CACHE_STORE"),
             resolver_cache_ttl: defaults.resolver_cache_ttl,
             path_parameter: env
@@ -140,13 +190,22 @@ impl TenancyConfig {
     }
 
     pub fn tenant_url(&self, tenant_id: &str) -> String {
-        self.tenant_url_template
-            .replace("{database}", &self.database_name(tenant_id))
+        self.url_for_database(&self.database_name(tenant_id))
+    }
+
+    /// The connection URL of a database on the tenants' server.
+    pub fn url_for_database(&self, database: &str) -> String {
+        self.tenant_url_template.replace("{database}", database)
     }
 
     /// File behind a SQLite tenant URL, if the template is a SQLite one.
     pub fn sqlite_path(&self, tenant_id: &str) -> Option<std::path::PathBuf> {
-        let url = self.tenant_url(tenant_id);
+        self.sqlite_path_of(&self.database_name(tenant_id))
+    }
+
+    /// File behind a SQLite tenant database called `database`.
+    pub fn sqlite_path_of(&self, database: &str) -> Option<std::path::PathBuf> {
+        let url = self.url_for_database(database);
         let rest = url
             .strip_prefix("sqlite://")
             .or_else(|| url.strip_prefix("sqlite:"))?;
@@ -162,7 +221,11 @@ impl TenancyConfig {
     /// reject double quotes unless `ANSI_QUOTES` is on), double quotes everywhere else.
     /// The name only ever holds characters that `assert_safe` allowed, so nothing needs escaping.
     pub fn quote_database(&self, tenant_id: &str) -> String {
-        let name = self.database_name(tenant_id);
+        self.quote_name(&self.database_name(tenant_id))
+    }
+
+    /// Quote a database name that `assert_database_name` already accepted.
+    pub fn quote_name(&self, name: &str) -> String {
         if self.tenant_url_template.starts_with("mysql")
             || self.tenant_url_template.starts_with("mariadb")
         {

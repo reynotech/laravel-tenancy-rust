@@ -66,9 +66,11 @@ impl Backend {
     fn list_test_databases(self) -> &'static str {
         match self {
             Backend::Mysql => {
-                "SELECT schema_name AS name FROM information_schema.schemata WHERE schema_name REGEXP '^c?t[0-9]+_[0-9]+_'"
+                "SELECT schema_name AS name FROM information_schema.schemata WHERE schema_name REGEXP '^(c?t|custom_)[0-9]+_[0-9]+'"
             }
-            _ => "SELECT datname AS name FROM pg_database WHERE datname ~ '^c?t[0-9]+_[0-9]+_'",
+            _ => {
+                "SELECT datname AS name FROM pg_database WHERE datname ~ '^(c?t|custom_)[0-9]+_[0-9]+'"
+            }
         }
     }
 }
@@ -193,12 +195,11 @@ async fn drop_databases_of_previous_runs() {
     let mine = std::process::id().to_string();
     for row in rows {
         let name: String = row.try_get("name").unwrap();
-        let pid = name
-            .trim_start_matches('c')
-            .trim_start_matches('t')
-            .split('_')
-            .next()
-            .unwrap_or("");
+        let pid: String = name
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(char::is_ascii_digit)
+            .collect();
         if pid != mine {
             run_on_server(format!("DROP DATABASE IF EXISTS {}", backend.quote(&name))).await;
         }
@@ -244,4 +245,34 @@ pub fn unique_dir(label: &str) -> std::path::PathBuf {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A database name that is unique to the caller and does not start with the generated prefix.
+pub fn unique_name(label: &str) -> String {
+    format!(
+        "{label}_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Whether a database called `name` exists, whatever the driver.
+pub async fn database_named_exists(name: &str) -> bool {
+    let config = laravel::config::config().section::<TenancyConfig>().clone();
+    if let Some(path) = config.sqlite_path_of(name) {
+        return path.exists();
+    }
+    let sql = match backend() {
+        Backend::Mysql => {
+            format!("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{name}'")
+        }
+        _ => format!("SELECT COUNT(*) FROM pg_database WHERE datname = '{name}'"),
+    };
+    let count = laravel::db::connection(CENTRAL_CONNECTION)
+        .unwrap()
+        .query(laravel::db::sqlx::AssertSqlSafe(sql))
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    count.unwrap_or(0) > 0
 }

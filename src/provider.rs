@@ -18,6 +18,10 @@ pub fn service_provider() -> impl ServiceProvider {
         .command::<commands::TenantsList>()
         .command::<commands::TenantsCreate>()
         .command::<commands::TenantsMigrate>()
+        .command::<commands::TenantsPendingCreate>()
+        .command::<commands::TenantsPendingClear>()
+        .command::<commands::TenantsDown>()
+        .command::<commands::TenantsUp>()
         .install_command::<Install>()
         .boot(|_app| async move {
             let names = laravel::db::manager().connection_names();

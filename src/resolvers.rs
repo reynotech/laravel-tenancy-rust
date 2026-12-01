@@ -158,11 +158,17 @@ pub async fn by_tenant_id(id: &str) -> laravel::Result<String> {
     let lookup = id.to_owned();
     cached("tenant", id, async move {
         Tenancy::central(async {
-            Ok(Tenant::query()
+            match Tenant::query()
                 .filter(Tenant::id.eq(lookup))
                 .first()
                 .await?
-                .map(|tenant| tenant.id))
+            {
+                Some(tenant) if tenant.is_pending() => {
+                    Err(Error::TenantIsPending(tenant.id).into())
+                }
+                Some(tenant) => Ok(Some(tenant.id)),
+                None => Ok(None),
+            }
         })
         .await
     })

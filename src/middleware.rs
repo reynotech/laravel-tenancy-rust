@@ -153,3 +153,22 @@ pub async fn prevent_access_from_tenant_domains(
     }
     Ok(next.run(request).await)
 }
+
+/// `CheckTenantForMaintenanceMode`: answer 503 while the tenant is down (`Tenants::down`).
+/// Attach it inside an identification middleware, so the tenant is known.
+#[middleware]
+pub async fn check_tenant_for_maintenance_mode(
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    if let Some(tenant) = Tenancy::tenant().await?
+        && tenant.data.as_ref().is_some_and(|data| {
+            data.0
+                .get(crate::tenants::MAINTENANCE_KEY)
+                .is_some_and(|mode| !mode.is_null())
+        })
+    {
+        return Err(Error::TenantInMaintenance(tenant.id).into());
+    }
+    Ok(next.run(request).await)
+}

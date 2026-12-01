@@ -58,7 +58,7 @@ impl Tenancy {
     /// use it with an id you got from a trusted lookup, such as the resolver cache.
     pub async fn run_for<F: Future>(tenant_id: &str, work: F) -> laravel::Result<F::Output> {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
-        let connection = Self::register_connection(&config, tenant_id);
+        let connection = Self::ensure_connection(&config, tenant_id).await?;
 
         let _restore = Restore(Self::tenant_id());
         context::add(CONTEXT_KEY, tenant_id.to_owned());
@@ -76,14 +76,37 @@ impl Tenancy {
         db::using_connection(CENTRAL_CONNECTION, work).await
     }
 
-    /// Register the tenant's connection lazily. Pools open on the first query.
-    pub fn register_connection(config: &TenancyConfig, tenant_id: &str) -> String {
+    /// Name of the database a tenant lives in: its `tenancy_db_name` when it has one, otherwise
+    /// `prefix + id + suffix`. A tenant that is not in the table gets the default name.
+    pub async fn database_name(config: &TenancyConfig, tenant_id: &str) -> laravel::Result<String> {
+        let tenant = Self::central(async {
+            Tenant::query()
+                .filter(Tenant::id.eq(tenant_id.to_owned()))
+                .first()
+                .await
+        })
+        .await?;
+        Ok(tenant
+            .and_then(|tenant| tenant.get::<String>(crate::tenants::DATABASE_NAME_KEY))
+            .unwrap_or_else(|| config.database_name(tenant_id)))
+    }
+
+    /// Register the tenant's connection if it is not registered yet. Pools open on the first
+    /// query. The tenant row is read once per process, to find a database name of its own.
+    pub async fn ensure_connection(
+        config: &TenancyConfig,
+        tenant_id: &str,
+    ) -> laravel::Result<String> {
         let name = config.connection_name(tenant_id);
         let manager = db::manager();
         if !manager.connection_names().contains(&name) {
-            manager.add_connection(&name, ConnectionConfig::new(config.tenant_url(tenant_id)));
+            let database = Self::database_name(config, tenant_id).await?;
+            manager.add_connection(
+                &name,
+                ConnectionConfig::new(config.url_for_database(&database)),
+            );
         }
-        name
+        Ok(name)
     }
 
     /// Drop the tenant's pool (after deleting it, or to free memory on long-lived workers).

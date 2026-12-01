@@ -26,6 +26,21 @@ pub enum Error {
     InvalidStorageDisk(String),
     #[error("no `storage_disk` is configured (set `TenancyConfig::storage_disk`)")]
     NoStorageDisk,
+    #[error("no tenant id was given and no `id_generator` is configured")]
+    #[status(422)]
+    NoIdGenerator,
+    #[error("invalid database name `{0}`: {1}")]
+    #[status(422)]
+    InvalidDatabaseName(String, &'static str),
+    #[error("`{0}` is reserved: it cannot be changed with the generic data setters")]
+    #[status(422)]
+    ReservedDataKey(String),
+    #[error("tenant `{0}` does not exist")]
+    #[status(404)]
+    NoSuchTenant(String),
+    #[error("tenant `{0}` is under maintenance")]
+    #[status(503)]
+    TenantInMaintenance(String),
 
     // Identification: the request could not be tied to a tenant.
     #[error("no tenant is registered on domain `{0}`")]
@@ -43,6 +58,9 @@ pub enum Error {
     #[error("the route has no `{0}` parameter to identify the tenant")]
     #[status(500)]
     RouteIsMissingTenantParameter(String),
+    #[error("tenant `{0}` is still in the pending pool")]
+    #[status(404)]
+    TenantIsPending(String),
     #[error("`{0}` is a central domain, tenants are not served from it")]
     #[status(404)]
     CentralDomain(String),
@@ -60,6 +78,7 @@ impl Error {
             Self::TenantNotFoundOnDomain(_)
                 | Self::NotASubdomain(_)
                 | Self::TenantNotFound(_)
+                | Self::TenantIsPending(_)
                 | Self::MissingTenantIdentifier
                 | Self::CentralDomain(_)
                 | Self::NotACentralDomain(_)
