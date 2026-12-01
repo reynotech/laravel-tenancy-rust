@@ -17,6 +17,7 @@
 //!     .create();
 //! ```
 
+mod assets;
 mod cache;
 mod commands;
 mod config;
@@ -36,6 +37,7 @@ mod storage_disks;
 mod tenancy;
 mod tenants;
 
+pub use assets::tenant_asset;
 pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{
     TenantsCreate, TenantsDown, TenantsImpersonationPurge, TenantsList, TenantsMigrate,

@@ -98,6 +98,8 @@ pub struct TenancyConfig {
     pub request_data_query: Option<String>,
     /// What to do with a request that no tenant claims. `None` answers with the error (404).
     pub on_identification_failure: Option<OnIdentificationFailure>,
+    /// The storage purpose `tenant_asset` serves files from (see `TenantDisk::for_purpose`).
+    pub asset_purpose: String,
     /// The seeder `tenants:seed` and `seed_on_create` run when none is named (`SeedDatabase`).
     /// `None` runs the application's default seeder (`#[seeder(default)]`).
     pub tenant_seeder: Option<String>,
@@ -153,6 +155,7 @@ impl Default for TenancyConfig {
             schema_per_tenant: false,
             schema_extra_search_path: Vec::new(),
             impersonation_ttl: std::time::Duration::from_secs(60),
+            asset_purpose: "public".into(),
             tenant_seeder: None,
             seed_on_create: false,
             resolver_cache_store: None,
@@ -198,6 +201,9 @@ impl TenancyConfig {
             schema_per_tenant: env.get("TENANCY_SCHEMA_PER_TENANT").unwrap_or(false),
             schema_extra_search_path: defaults.schema_extra_search_path,
             impersonation_ttl: defaults.impersonation_ttl,
+            asset_purpose: env
+                .get("TENANCY_ASSET_PURPOSE")
+                .unwrap_or(defaults.asset_purpose),
             tenant_seeder: env.get("TENANCY_SEEDER"),
             seed_on_create: env.get("TENANCY_SEED_ON_CREATE").unwrap_or(false),
             resolver_cache_store: env.get("TENANCY_RESOLVER_CACHE_STORE"),

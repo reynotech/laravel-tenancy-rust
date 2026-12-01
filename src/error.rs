@@ -57,6 +57,9 @@ pub enum Error {
     #[error("tenant `{0}` has no domain to build a URL on")]
     #[status(404)]
     TenantHasNoDomain(String),
+    #[error("no asset at `{0}`")]
+    #[status(404)]
+    AssetNotFound(String),
     #[error("tenant `{0}` does not exist")]
     #[status(404)]
     NoSuchTenant(String),

@@ -100,6 +100,8 @@ it. Each tenant can also have its own `local` or `s3` disk per purpose (`media`,
 configured in the database, encrypted at rest and validated against path and network escapes
 (`TenantDisk::for_purpose("media")`, `StorageDisk::create_for`, `tenants:storage:verify`).
 
+`tenant_asset` serves a tenant's files over HTTP from its own disk, with the same confinement and no hidden files.
+
 **Queues, sessions, impersonation.** `Tenancy::resume` and the `tenant_scoped` job middleware
 rebuild the scope in a worker. `scope_sessions` refuses a session that belongs to another tenant.
 `Impersonation` makes one-time, short-lived, hashed login tokens bound to a tenant; the login itself

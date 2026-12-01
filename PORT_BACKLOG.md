@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (89 entries):** ✅ 48 · 🟡 18 · ⬜ 17 · ⛔ 6
+**Summary (90 entries):** ✅ 49 · 🟡 18 · ⬜ 17 · ⛔ 6
 
-Tests: 190 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 198 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -121,7 +121,8 @@ Tests: 190 integration tests (isolation, nested scopes, rollback, delete with op
 |---|---|---|---|
 | ✅ | UserImpersonation |  | `Impersonation::create_token / consume / purge_expired` and `tenants:impersonation:purge`. Tokens are random (40 chars), stored only as a SHA-256 hash, bound to one tenant, valid for `impersonation_ttl` (60 s) and redeemable exactly once even under concurrent requests (one conditional delete). A wrong tenant or an unknown token is the same 403. Redirect targets must be local paths. The login itself stays in your handler (`auth.login(&user)`), because only the app knows its user model; the module docs show the handler. Tested, including over HTTP. |
 | ✅ | CrossDomainRedirect |  | `redirect_to_domain(&request, domain, path)` / `url_on_domain`: keeps scheme and port, and only targets a central domain or a registered tenant domain with a local path, so it is not an open redirect. Tested. |
-| ⬜ | ViteBundler / TenantAssetController | P3 | `laravel-vite-rust` exists. |
+| ✅ | TenantAssetController |  | `tenant_asset` serves a tenant's files over HTTP from the disk it configured for `TenancyConfig::asset_purpose` (default `public`), streamed with their content type. Mount it behind an identification middleware: `route.get("/tenancy/assets/{*path}", tenant_asset)`. Paths are confined like every `TenantDisk` call, hidden files and directories are never served, and without a tenant it answers 404 rather than exposing the central disk (a mutation test proved that case). `TenantDisk::response` / `download` are available for your own handlers. 8 tests. |
+| ⬜ | ViteBundler | P3 | Per-tenant asset URLs for Vite builds; `laravel-vite-rust` exists. |
 | ⬜ | DisallowSqliteAttach | P2 | **Blocked by the framework.** PHP uses SQLite's authorizer (denies `SQLITE_ATTACH`). Here: sqlx has no authorizer API, the framework pool uses `after_connect` internally but does not expose it, and `ConnectionConfig::initialize(sql)` is not enough (no PRAGMA blocks `ATTACH`). Ask upstream for a connection hook. Current mitigation, tested: ids restricted to `[A-Za-z0-9_-]` (no path traversal) and `query!` requires literal SQL; dynamic SQL needs `AssertSqlSafe`. |
 | ⛔ | TelescopeTags |  | Laravel Rust has no Telescope. |
 

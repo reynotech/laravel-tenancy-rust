@@ -114,6 +114,19 @@ impl TenantDisk {
         }
     }
 
+    /// The file as an inline HTTP response (streamed, with its content type), for the tenant's
+    /// own copy of `path`. The path is confined exactly as in every other method.
+    pub async fn response(&self, path: &str) -> laravel::Result<laravel::storage::FileResponse> {
+        let backend = self.backend().await?;
+        backend.disk.response(&backend.path(path)?)
+    }
+
+    /// Like [`response`](Self::response), as a download.
+    pub async fn download(&self, path: &str) -> laravel::Result<laravel::storage::FileResponse> {
+        let backend = self.backend().await?;
+        backend.disk.download(&backend.path(path)?)
+    }
+
     pub async fn put(&self, path: &str, contents: impl Contents) -> laravel::Result<()> {
         let backend = self.backend().await?;
         backend.disk.put(&backend.path(path)?, contents).await
