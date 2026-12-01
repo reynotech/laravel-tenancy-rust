@@ -98,6 +98,11 @@ pub struct TenancyConfig {
     pub request_data_query: Option<String>,
     /// What to do with a request that no tenant claims. `None` answers with the error (404).
     pub on_identification_failure: Option<OnIdentificationFailure>,
+    /// The seeder `tenants:seed` and `seed_on_create` run when none is named (`SeedDatabase`).
+    /// `None` runs the application's default seeder (`#[seeder(default)]`).
+    pub tenant_seeder: Option<String>,
+    /// Seed a tenant's database right after it is created and migrated.
+    pub seed_on_create: bool,
     /// How ids are generated for tenants created without one.
     pub id_generator: IdGenerator,
     /// Prefix of the runtime connection registered for each tenant.
@@ -116,6 +121,8 @@ impl Default for TenancyConfig {
             tenant_url_template: String::new(),
             storage_disk: None,
             id_generator: IdGenerator::None,
+            tenant_seeder: None,
+            seed_on_create: false,
             resolver_cache_store: None,
             resolver_cache_ttl: std::time::Duration::from_secs(300),
             path_parameter: "tenant".into(),
@@ -150,6 +157,8 @@ impl TenancyConfig {
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
             id_generator: defaults.id_generator,
+            tenant_seeder: env.get("TENANCY_SEEDER"),
+            seed_on_create: env.get("TENANCY_SEED_ON_CREATE").unwrap_or(false),
             resolver_cache_store: env.get("TENANCY_RESOLVER_CACHE_STORE"),
             resolver_cache_ttl: defaults.resolver_cache_ttl,
             path_parameter: env

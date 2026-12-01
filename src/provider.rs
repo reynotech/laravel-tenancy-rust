@@ -18,6 +18,8 @@ pub fn service_provider() -> impl ServiceProvider {
         .command::<commands::TenantsList>()
         .command::<commands::TenantsCreate>()
         .command::<commands::TenantsMigrate>()
+        .command::<commands::TenantsMigrateFresh>()
+        .command::<commands::TenantsSeed>()
         .command::<commands::TenantsPendingCreate>()
         .command::<commands::TenantsPendingClear>()
         .command::<commands::TenantsDown>()

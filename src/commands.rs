@@ -1,6 +1,36 @@
 use crate::config::TenancyConfig;
+use crate::models::Tenant;
+use crate::tenancy::Tenancy;
 use crate::tenants::Tenants;
 use laravel::console::{Command, Console, clap};
+
+/// The `--tenants` option shared by the commands that act on tenants (`HasTenantOptions`).
+/// Flatten it into a command: `#[command(flatten)] tenants: TenantsOption`.
+#[derive(Debug, Default, clap::Args)]
+pub struct TenantsOption {
+    /// Only these tenants. Leave it out for all of them.
+    #[arg(long = "tenants", value_delimiter = ',')]
+    pub tenants: Vec<String>,
+}
+
+impl TenantsOption {
+    /// The tenants the option names, or every tenant when it names none. An id that does not
+    /// exist is an error, so a typo never silently does nothing.
+    pub async fn selected(&self) -> laravel::Result<Vec<Tenant>> {
+        if self.tenants.is_empty() {
+            return Tenants::all().await;
+        }
+        let mut selected = Vec::with_capacity(self.tenants.len());
+        for id in &self.tenants {
+            selected.push(
+                Tenants::find(id)
+                    .await?
+                    .ok_or_else(|| crate::Error::NoSuchTenant(id.clone()))?,
+            );
+        }
+        Ok(selected)
+    }
+}
 
 #[derive(Debug, clap::Parser)]
 #[command(name = "tenants:list", about = "List all tenants")]
@@ -8,8 +38,23 @@ pub struct TenantsList;
 
 impl Command for TenantsList {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let domains =
+            Tenancy::central(async { crate::models::Domain::query().get().await }).await?;
         for tenant in Tenants::all().await? {
-            console.line(tenant.id);
+            let mut names: Vec<&str> = domains
+                .iter()
+                .filter(|domain| domain.tenant_id == tenant.id)
+                .map(|domain| domain.domain.as_str())
+                .collect();
+            names.sort_unstable();
+            let mut parts = vec![tenant.id.clone()];
+            if !names.is_empty() {
+                parts.push(names.join(","));
+            }
+            if tenant.is_pending() {
+                parts.push("(pending)".to_owned());
+            }
+            console.line(parts.join("  "));
         }
         Ok(0)
     }
@@ -46,24 +91,84 @@ impl Command for TenantsCreate {
     about = "Run the tenant migrations for every tenant"
 )]
 pub struct TenantsMigrate {
-    /// Only these tenants (default: all).
-    #[arg(long = "tenants")]
-    tenants: Vec<String>,
+    #[command(flatten)]
+    tenants: TenantsOption,
+    /// Run the seeder after migrating.
+    #[arg(long)]
+    seed: bool,
 }
 
 impl Command for TenantsMigrate {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
-        for tenant in Tenants::all().await? {
-            if !self.tenants.is_empty() && !self.tenants.contains(&tenant.id) {
-                continue;
-            }
+        for tenant in self.tenants.selected().await? {
             console.line(format!("Tenant: {}", tenant.id));
             let ran = Tenants::migrate(&config, &tenant.id, |name| {
                 console.line(format!("  {name}"))
             })
             .await?;
             console.info(format!("  {ran} migration(s) ran."));
+            if self.seed {
+                Tenants::seed(&tenant.id, None).await?;
+                console.info("  seeded.");
+            }
+        }
+        Ok(0)
+    }
+}
+
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "tenants:migrate-fresh",
+    about = "Rebuild each tenant's database from the migrations (destroys its data)"
+)]
+pub struct TenantsMigrateFresh {
+    #[command(flatten)]
+    tenants: TenantsOption,
+    /// Required: every table and row of the selected tenants is deleted.
+    #[arg(long)]
+    force: bool,
+    /// Run the seeder afterwards.
+    #[arg(long)]
+    seed: bool,
+}
+
+impl Command for TenantsMigrateFresh {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        if !self.force {
+            console
+                .error("This deletes all data of the selected tenants. Run it again with --force.");
+            return Ok(1);
+        }
+        for tenant in self.tenants.selected().await? {
+            let ran = Tenants::recreate(&tenant.id).await?;
+            console.info(format!(
+                "Tenant {}: rebuilt, {ran} migration(s) ran.",
+                tenant.id
+            ));
+            if self.seed {
+                Tenants::seed(&tenant.id, None).await?;
+            }
+        }
+        Ok(0)
+    }
+}
+
+#[derive(Debug, clap::Parser)]
+#[command(name = "tenants:seed", about = "Run a seeder for every tenant")]
+pub struct TenantsSeed {
+    #[command(flatten)]
+    tenants: TenantsOption,
+    /// The seeder to run. Defaults to the configured tenant seeder, then the default seeder.
+    #[arg(long)]
+    seeder: Option<String>,
+}
+
+impl Command for TenantsSeed {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        for tenant in self.tenants.selected().await? {
+            Tenants::seed(&tenant.id, self.seeder.as_deref()).await?;
+            console.info(format!("Tenant {}: seeded.", tenant.id));
         }
         Ok(0)
     }

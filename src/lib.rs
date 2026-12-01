@@ -31,12 +31,12 @@ mod tenants;
 
 pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{
-    TenantsCreate, TenantsDown, TenantsList, TenantsMigrate, TenantsPendingClear,
-    TenantsPendingCreate, TenantsUp,
+    TenantsCreate, TenantsDown, TenantsList, TenantsMigrate, TenantsMigrateFresh, TenantsOption,
+    TenantsPendingClear, TenantsPendingCreate, TenantsSeed, TenantsUp,
 };
 pub use config::{CENTRAL_CONNECTION, IdGenerator, OnIdentificationFailure, TenancyConfig};
 pub use error::Error;
-pub use events::{TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted};
+pub use events::{DatabaseSeeded, TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted};
 pub use filesystem::TenantDisk;
 pub use laravel::Result;
 pub use middleware::{

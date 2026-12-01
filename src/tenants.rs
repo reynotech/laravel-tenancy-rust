@@ -200,6 +200,9 @@ impl Tenants {
             .await?;
             Self::create_database(&config, id).await?;
             Self::migrate(&config, id, |_| {}).await?;
+            if config.seed_on_create {
+                Self::seed(id, config.tenant_seeder.as_deref()).await?;
+            }
             Ok::<_, laravel::Error>(())
         }
         .await;
@@ -241,6 +244,81 @@ impl Tenants {
             .await
         })
         .await
+    }
+
+    // ---- seeding and iteration
+
+    /// Run a seeder against a tenant's database (`SeedDatabase`). `None` runs the configured
+    /// `tenant_seeder`, then the application's default seeder. The seeder runs inside the
+    /// tenant's scope, so `create!`, the query builder and tenant-aware services all target it.
+    pub async fn seed(id: &str, seeder: Option<&str>) -> laravel::Result<()> {
+        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        let name = seeder.or(config.tenant_seeder.as_deref());
+        let seeders = laravel::resolve::<laravel::db::Seeders>().await?;
+        let seeder = seeders.find(name)?;
+        Tenancy::run_for(id, (seeder.run)()).await??;
+        laravel::event::dispatch(crate::events::DatabaseSeeded(id.to_owned())).await
+    }
+
+    /// Run `work` once for each tenant, one after the other, each inside its own scope
+    /// (`tenancy()->runForMultiple()`). It stops at the first error and returns it.
+    pub async fn run_for_each<F, Fut, T>(tenants: Vec<Tenant>, work: F) -> laravel::Result<Vec<T>>
+    where
+        F: Fn(Tenant) -> Fut,
+        Fut: std::future::Future<Output = laravel::Result<T>>,
+    {
+        let mut results = Vec::with_capacity(tenants.len());
+        for tenant in tenants {
+            let output = Tenancy::run(&tenant, work(tenant.clone())).await??;
+            results.push(output);
+        }
+        Ok(results)
+    }
+
+    /// [`run_for_each`](Self::run_for_each) over the tenants with these ids. An id that does not
+    /// exist is an error, so a typo is never silently skipped.
+    pub async fn run_for_ids<F, Fut, T>(ids: &[&str], work: F) -> laravel::Result<Vec<T>>
+    where
+        F: Fn(Tenant) -> Fut,
+        Fut: std::future::Future<Output = laravel::Result<T>>,
+    {
+        let mut tenants = Vec::with_capacity(ids.len());
+        for id in ids {
+            tenants.push(
+                Self::find(id)
+                    .await?
+                    .ok_or_else(|| Error::NoSuchTenant((*id).to_owned()))?,
+            );
+        }
+        Self::run_for_each(tenants, work).await
+    }
+
+    /// [`run_for_each`](Self::run_for_each) over every tenant that is not pending.
+    pub async fn run_for_all<F, Fut, T>(work: F) -> laravel::Result<Vec<T>>
+    where
+        F: Fn(Tenant) -> Fut,
+        Fut: std::future::Future<Output = laravel::Result<T>>,
+    {
+        let tenants = Self::all()
+            .await?
+            .into_iter()
+            .filter(|tenant| !tenant.is_pending())
+            .collect();
+        Self::run_for_each(tenants, work).await
+    }
+
+    /// Drop a tenant's database and build it again from the migrations (`migrate:fresh`).
+    /// **Everything in the database is lost.** The row, domains, data and files are kept.
+    pub async fn recreate(id: &str) -> laravel::Result<usize> {
+        assert_safe(id)?;
+        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        if Self::find(id).await?.is_none() {
+            return Err(Error::NoSuchTenant(id.to_owned()).into());
+        }
+        Tenancy::forget_connection(&config, id);
+        Self::drop_database(&config, id).await?;
+        Self::create_database(&config, id).await?;
+        Self::migrate(&config, id, |_| {}).await
     }
 
     // ---- data

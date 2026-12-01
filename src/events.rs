@@ -14,3 +14,7 @@ pub struct TenantCreated(pub Tenant);
 
 #[derive(Clone, Debug)]
 pub struct TenantDeleted(pub String);
+
+/// Dispatched after a seeder ran against a tenant's database.
+#[derive(Clone, Debug)]
+pub struct DatabaseSeeded(pub String);

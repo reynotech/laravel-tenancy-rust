@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (91 entries):** ✅ 35 · 🟡 18 · ⬜ 33 · ⛔ 5
+**Summary (92 entries):** ✅ 39 · 🟡 19 · ⬜ 29 · ⛔ 5
 
-Tests: 124 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 139 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -20,7 +20,7 @@ Tests: 124 integration tests (isolation, nested scopes, rollback, delete with op
 | ✅ | tenancy()->central(fn) |  | `Tenancy::central(fut)`. Test: escape hatch inside a tenant. |
 | 🟡 | tenant() / tenant('id') / tenancy()->initialized | P3 | `Tenancy::tenant_id()`, `tenant()`, `initialized()`. Shortcuts such as `tenant('key')` are missing. |
 | ✅ | TenancyServiceProvider |  | `service_provider()` built with spatie-laravel-package-tools (config, migrations, commands, install, boot check). |
-| ⬜ | tenancy()->runForMultiple() | P2 | Iterate tenants with a scope; the base for `tenants:run`. |
+| ✅ | tenancy()->runForMultiple() |  | `Tenants::run_for_each / run_for_ids / run_for_all`: one scope per tenant, sequential, stops at the first error; an unknown id is a typed error raised before anything runs; `run_for_all` skips pending tenants. |
 | ⛔ | Contracts: TenancyBootstrapper / Feature |  | Replaced by design. PHP needs bootstrap()/revert() because tenancy is global state. Here `Tenancy::run` puts the tenant id in the context, so concerns are either wrappers that read `Tenancy::tenant_id()` on every call (cache, filesystem) or listeners for `TenancyInitialized`/`TenancyEnded`. No trait is needed. |
 | ⬜ | Contracts: TenantResolver / UniqueIdentifierGenerator | P2 | Resolvers are plain functions today. |
 | 🟡 | Contracts: Tenant / Domain / SingleDomainTenant | P2 | Concrete `Tenant` and `Domain` models; there is no way to extend them with custom columns. |
@@ -97,7 +97,7 @@ Tests: 124 integration tests (isolation, nested scopes, rollback, delete with op
 | | PHP | Prio | Notes |
 |---|---|---|---|
 | 🟡 | CreateDatabase / MigrateDatabase / DeleteDatabase / DeleteDomains | P2 | They exist as inline steps in `Tenants::create/delete`, with rollback. PHP queues them in a pipeline; the queued version and per-event hooks are missing. |
-| ⬜ | SeedDatabase | P2 | Use the framework's seeder API inside the scope. |
+| ✅ | SeedDatabase |  | `Tenants::seed(id, name)` runs an application seeder inside the tenant scope (a seeder that finds itself outside one can tell); `TenancyConfig::tenant_seeder` and `seed_on_create`; emits `DatabaseSeeded`. Package providers cannot add seeders (framework limit), so the tenant seeders are the application's own, registered with `with_seeders`. |
 | ✅ | DeleteTenantStorage |  | `Tenants::delete` removes `tenants/<id>/` on `TenancyConfig::storage_disk` (env `TENANCY_STORAGE_DISK`); a no-op when it is unset. Tested: removes only that tenant. |
 | ⬜ | Storage: CreateStorageSymlinks / RemoveStorageSymlinks | P3 | Needs mount-path support per tenant disk. |
 
@@ -105,13 +105,14 @@ Tests: 124 integration tests (isolation, nested scopes, rollback, delete with op
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | tenants:migrate | P2 | Written and tested with `--tenants`. `--pretend`, `--force`, `--step` and parallel chunks are missing. |
-| ✅ | tenants:list |  | Tested. |
+| 🟡 | tenants:migrate | P3 | `--tenants a,b` and `--seed`. Missing: `--pretend`, `--step`, `--force`, `--path` and parallel chunks. |
+| ✅ | tenants:list |  | Id, domains and a `(pending)` marker. Tested. |
 | 🟡 | tenancy:install | P3 | Only prints the steps; PHP publishes config, routes and providers. |
 | ✅ | tenants:create (does not exist in PHP) |  | Extra in the port; the id is optional and falls back to the id generator. Also `tenants:pending:create`, `tenants:pending:clear`, `tenants:down`, `tenants:up`. Tested. |
-| ⬜ | tenants:run (run any command per tenant) + TenantAwareCommand | P2 | Needs a way to invoke a console command from code. |
-| ⬜ | tenants:seed | P2 |  |
-| ⬜ | tenants:migrate-fresh | P3 | The framework has `migrate:fresh`. |
+| ⬜ | tenants:run (run any command per tenant) | P3 | Blocked by the framework: `Application::run_command` is `pub(crate)`, so a command cannot be invoked by name from code. Possible route: re-exec the current binary per tenant with an environment variable that makes the child a single-tenant process (default connection set at boot). Until then, write a command that loops with `Tenants::run_for_all`. |
+| 🟡 | TenantAwareCommand / HasTenantOptions | P3 | `TenantsOption` (`--tenants a,b`, flattened with `#[command(flatten)]`) gives your own commands the same option; `selected()` errors on unknown ids. There is no wrapper that makes an existing command tenant-aware. |
+| ✅ | tenants:seed |  | `tenants:seed --tenants a,b --seeder name`. Tested. |
+| ✅ | tenants:migrate-fresh |  | Drops and recreates each tenant's database, then migrates (`--seed` optional). Destructive, so it refuses to run without `--force`. Row, domains, data and files are kept. Server backends only for the "data really goes away" check: SQLite test connections roll back on close anyway. |
 | ⬜ | tenants:rollback (+ DatabaseRolledBack event) | P3 | Waiting for framework support: Laravel Rust migrations are forward-only today, but this is expected soon. When it lands: a command that iterates tenants and reuses the `Migrator` rollback. |
 | ⛔ | tenants:dump / tinker / MigrateFreshOverride |  | No direct equivalent, or not applicable. |
 | ⬜ | tenants:link (storage symlinks) | P3 |  |
