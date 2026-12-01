@@ -1,0 +1,4 @@
+[env]
+# Debug builds of laravel-rust's database futures are large (every driver adds to them); the
+# default 2 MiB test-thread stack overflows with the Postgres driver enabled.
+RUST_MIN_STACK = "8388608"

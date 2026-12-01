@@ -1,0 +1,31 @@
+[package]
+name = "tenancy-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Automatic multi-tenancy for Laravel Rust (port of archtechx/tenancy)"
+license = "MIT"
+publish = false
+
+[lib]
+name = "tenancy"
+
+[features]
+default = []
+# Tenant-per-database needs a driver; the application picks it on its own `laravel` dependency.
+sqlite = ["spatie-laravel-package-tools/sqlite"]
+mysql = ["laravel/database-mysql"]
+postgres = ["laravel/database-postgres"]
+
+[dependencies]
+# spatie-laravel-package-tools 0.1.1 requires exactly laravel-rust 0.1.0.
+laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database"] }
+spatie-laravel-package-tools = { version = "0.1.1", features = ["database"] }
+# `Migrator` is not re-exported by laravel-rust 0.1.0, so reach it through the internal crate.
+laravel-database = { package = "laravel-rust-database", version = "=0.1.0", default-features = false, features = ["database"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1"
+thiserror = "2"

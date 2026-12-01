@@ -1,0 +1,45 @@
+# Database servers for the tenancy-rust integration tests (CREATE/DROP DATABASE per tenant).
+# Managed by Quay as `tenancy-mysql` and `tenancy-postgres`: use `quay start|stop|logs <name>`,
+# not `docker compose` by hand.
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: tenancy-rust-mysql
+    command:
+      - --innodb-flush-log-at-trx-commit=0
+      - --skip-log-bin
+      - --max-connections=300
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_DATABASE: tenancy_central
+    ports:
+      - "127.0.0.1:33081:3306"
+    # Throwaway data: every start is a clean server, so tests never see leftovers.
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-psecret"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  postgres:
+    image: postgres:17
+    container_name: tenancy-rust-postgres
+    command:
+      - -c
+      - fsync=off
+      - -c
+      - max_connections=300
+    environment:
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: tenancy_central
+    ports:
+      - "127.0.0.1:33082:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

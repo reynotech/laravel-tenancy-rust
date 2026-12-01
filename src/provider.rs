@@ -1,0 +1,27 @@
+use crate::{TenancyConfig, commands, install::Install};
+use laravel::foundation::ServiceProvider;
+use spatie_package_tools::Package;
+
+/// Everything the package adds, defined once with package-tools. Routes and middleware stay
+/// application decisions, as in the PHP package.
+pub fn service_provider() -> impl ServiceProvider {
+    Package::new("tenancy")
+        .config(|config, env| {
+            config.set(TenancyConfig::from_env(env));
+        })
+        .migrations(laravel::db::migrations!("migrations"))
+        .command::<commands::TenantsList>()
+        .command::<commands::TenantsCreate>()
+        .command::<commands::TenantsMigrate>()
+        .install_command::<Install>()
+        .boot(|_app| async move {
+            let names = laravel::db::manager().connection_names();
+            if !names.iter().any(|n| n == crate::CENTRAL_CONNECTION) {
+                return Err(laravel::Error::msg(format!(
+                    "tenancy: register a `{}` connection in src/config/database.rs",
+                    crate::CENTRAL_CONNECTION
+                )));
+            }
+            Ok(())
+        })
+}

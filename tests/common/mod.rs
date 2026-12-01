@@ -1,0 +1,236 @@
+#![allow(dead_code)]
+//! Shared application setup, for three backends picked with `TENANCY_TEST_DB`:
+//!
+//! - unset / `sqlite`: in-memory `central` database plus one SQLite file per tenant.
+//! - `mysql`: Quay service `tenancy-mysql`.    `TENANCY_TEST_DB=mysql    cargo test --features sqlite,mysql`
+//! - `postgres`: Quay service `tenancy-postgres`. `TENANCY_TEST_DB=postgres cargo test --features sqlite,postgres`
+//!
+//! Server backends share one server across parallel tests, so every application gets its own
+//! central database and its own tenant database names.
+
+use laravel::config::database::{ConnectionConfig, Database};
+use laravel::db::Migrations;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tenancy::{CENTRAL_CONNECTION, TenancyConfig};
+
+static CLEANED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Admin connection to the server (no database of its own), used to create central databases.
+const SERVER_CONNECTION: &str = "test_server";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    Sqlite,
+    Mysql,
+    Postgres,
+}
+
+pub fn backend() -> Backend {
+    match std::env::var("TENANCY_TEST_DB").as_deref() {
+        Ok("mysql") => Backend::Mysql,
+        Ok("postgres") => Backend::Postgres,
+        _ => Backend::Sqlite,
+    }
+}
+
+impl Backend {
+    /// URL of the server, with a database that always exists.
+    fn server_url(self) -> &'static str {
+        match self {
+            Backend::Mysql => "mysql://root:secret@127.0.0.1:33081",
+            Backend::Postgres => "postgres://postgres:secret@127.0.0.1:33082/postgres",
+            Backend::Sqlite => unreachable!("SQLite has no server"),
+        }
+    }
+
+    /// URL of one database on the server.
+    fn url_for(self, database: &str) -> String {
+        match self {
+            Backend::Mysql => format!("mysql://root:secret@127.0.0.1:33081/{database}"),
+            Backend::Postgres => format!("postgres://postgres:secret@127.0.0.1:33082/{database}"),
+            Backend::Sqlite => unreachable!("SQLite has no server"),
+        }
+    }
+
+    fn quote(self, name: &str) -> String {
+        match self {
+            Backend::Mysql => format!("`{name}`"),
+            _ => format!("\"{name}\""),
+        }
+    }
+
+    /// Names of the databases that earlier runs of this suite left on the server.
+    fn list_test_databases(self) -> &'static str {
+        match self {
+            Backend::Mysql => {
+                "SELECT schema_name AS name FROM information_schema.schemata WHERE schema_name REGEXP '^c?t[0-9]+_[0-9]+_'"
+            }
+            _ => "SELECT datname AS name FROM pg_database WHERE datname ~ '^c?t[0-9]+_[0-9]+_'",
+        }
+    }
+}
+
+fn central_database(prefix: &str) -> String {
+    format!("c{prefix}")
+}
+
+pub fn builder(tenant_migrations: Migrations) -> ApplicationBuilder {
+    let backend = backend();
+    let unique = format!(
+        "{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let (central, template, prefix) = if backend == Backend::Sqlite {
+        let dir = std::env::temp_dir().join(format!("tenancy-rust-{unique}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        (
+            ConnectionConfig::new("sqlite::memory:").max_connections(1),
+            format!("sqlite://{}/{{database}}.sqlite?mode=rwc", dir.display()),
+            "tenant".to_owned(),
+        )
+    } else {
+        // `prepare` creates the central database.
+        let prefix = format!("t{unique}_");
+        (
+            ConnectionConfig::new(backend.url_for(&central_database(&prefix))),
+            backend.url_for("{database}"),
+            prefix,
+        )
+    };
+
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DB_CONNECTION", CENTRAL_CONNECTION)
+        .with_providers(|providers| {
+            providers.add(tenancy::service_provider());
+        })
+        .with_config(move |config, _| {
+            let database = config.section_mut::<Database>();
+            database.add_connection(CENTRAL_CONNECTION, central.clone());
+            if backend != Backend::Sqlite {
+                database.add_connection(
+                    SERVER_CONNECTION,
+                    ConnectionConfig::new(backend.server_url()),
+                );
+            }
+            let tenancy = config.section_mut::<TenancyConfig>();
+            tenancy.database_prefix = prefix.clone();
+            tenancy.central_domains = vec!["central.test".into()];
+            tenancy.tenant_url_template = template.clone();
+            tenancy.tenant_migrations = tenant_migrations.clone();
+        })
+}
+
+/// Tenants with a `notes` table.
+pub fn with_notes() -> ApplicationBuilder {
+    finish(builder(laravel::db::migrations!("tests/tenant_migrations")))
+}
+
+/// Tenants whose migration always fails.
+pub fn with_failing_migration() -> ApplicationBuilder {
+    finish(builder(laravel::db::migrations!(
+        "tests/failing_migrations"
+    )))
+}
+
+/// SQLite refreshes the in-memory central database for us. Server backends do not use
+/// `refresh_database`: it keeps one transaction open per connection, and MySQL commits it
+/// implicitly on every DDL statement, which tenant migrations are made of.
+fn finish(builder: ApplicationBuilder) -> ApplicationBuilder {
+    if backend() == Backend::Sqlite {
+        builder.refresh_database()
+    } else {
+        builder
+    }
+}
+
+/// First line of every test. On a server backend: create this application's central database and
+/// run the package migrations on it. Nothing to do on SQLite.
+pub async fn prepare(app: &Application) {
+    let backend = backend();
+    if backend == Backend::Sqlite {
+        return;
+    }
+    CLEANED.get_or_init(drop_databases_of_previous_runs).await;
+    let prefix = laravel::config::config()
+        .section::<TenancyConfig>()
+        .database_prefix
+        .clone();
+    let sql = format!(
+        "CREATE DATABASE {}",
+        backend.quote(&central_database(&prefix))
+    );
+    run_on_server(sql).await;
+    app.command("migrate --force").await.assert_successful();
+}
+
+async fn run_on_server(sql: String) {
+    laravel::db::connection(SERVER_CONNECTION)
+        .unwrap()
+        .query(laravel::db::sqlx::AssertSqlSafe(sql))
+        .unprepared()
+        .await
+        .unwrap();
+}
+
+/// The servers are throwaway, but leftovers from earlier runs only add noise. Drops every
+/// `t<pid>_<n>_*` and `ct<pid>_<n>_` database whose pid is not this process's. Runs once per
+/// test binary; overlapping `cargo test` runs on the same server are not supported.
+async fn drop_databases_of_previous_runs() {
+    let backend = backend();
+    let server = laravel::db::connection(SERVER_CONNECTION).unwrap();
+    let rows = server
+        .query(laravel::db::sqlx::AssertSqlSafe(
+            backend.list_test_databases().to_owned(),
+        ))
+        .select()
+        .await
+        .unwrap();
+    let mine = std::process::id().to_string();
+    for row in rows {
+        let name: String = row.try_get("name").unwrap();
+        let pid = name
+            .trim_start_matches('c')
+            .trim_start_matches('t')
+            .split('_')
+            .next()
+            .unwrap_or("");
+        if pid != mine {
+            run_on_server(format!("DROP DATABASE IF EXISTS {}", backend.quote(&name))).await;
+        }
+    }
+}
+
+pub async fn note_count() -> i64 {
+    laravel::db::query!("SELECT COUNT(*) FROM notes")
+        .scalar::<i64>()
+        .await
+        .unwrap()
+        .unwrap_or(0)
+}
+
+/// Whether the tenant's database exists, whatever the driver.
+pub async fn database_exists(id: &str) -> bool {
+    let config = laravel::config::config().section::<TenancyConfig>().clone();
+    if let Some(path) = config.sqlite_path(id) {
+        return path.exists();
+    }
+    let name = config.database_name(id);
+    let sql = match backend() {
+        Backend::Mysql => {
+            format!("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{name}'")
+        }
+        _ => format!("SELECT COUNT(*) FROM pg_database WHERE datname = '{name}'"),
+    };
+    let count = laravel::db::connection(CENTRAL_CONNECTION)
+        .unwrap()
+        .query(laravel::db::sqlx::AssertSqlSafe(sql))
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    count.unwrap_or(0) > 0
+}

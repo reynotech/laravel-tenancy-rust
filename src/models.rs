@@ -1,0 +1,40 @@
+use laravel::model::{Changes, Draft, Hooks, model};
+use laravel::time::Timestamp;
+
+/// A tenant. The id is a string (`acme`, a UUID...), like the PHP package's default.
+#[model(table = "tenants", connection = "central")]
+pub struct Tenant {
+    #[key]
+    pub id: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// A domain (or subdomain) that resolves to one tenant.
+#[model(table = "domains", connection = "central", hooks)]
+pub struct Domain {
+    pub id: i64,
+    pub domain: String,
+    pub tenant_id: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// Domains are compared case-insensitively and without a trailing dot, so they are stored that
+/// way (`ConvertsDomainsToLowercase` in PHP). Runs for `create!` and `update!`; bulk
+/// `insert`/query updates skip model hooks, so normalise with [`normalize_domain`] there.
+impl Hooks for Domain {
+    async fn creating(domain: &mut Draft<Self>) -> laravel::Result<()> {
+        if let Some(name) = domain.get(Domain::domain).cloned() {
+            domain.set(Domain::domain, crate::resolvers::normalize_domain(&name)?);
+        }
+        Ok(())
+    }
+
+    async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
+        if changes.has(Domain::domain) {
+            self.domain = crate::resolvers::normalize_domain(&self.domain)?;
+        }
+        Ok(())
+    }
+}
