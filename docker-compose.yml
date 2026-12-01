@@ -1,5 +1,5 @@
 # Database servers for the tenancy-rust integration tests (CREATE/DROP DATABASE per tenant).
-# Managed by Quay as `tenancy-mysql` and `tenancy-postgres`: use `quay start|stop|logs <name>`,
+# Managed by Quay as `tenancy-mysql`, `tenancy-postgres` and `tenancy-s3`: use `quay start|stop|logs <name>`,
 # not `docker compose` by hand.
 services:
   mysql:
@@ -43,3 +43,34 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # S3-compatible server (in-memory) for the per-tenant S3 disk tests.
+  s3:
+    image: zenko/cloudserver:latest
+    container_name: tenancy-rust-s3
+    environment:
+      S3BACKEND: mem
+      SCALITY_ACCESS_KEY_ID: tenancy
+      SCALITY_SECRET_ACCESS_KEY: tenancy-secret
+      REMOTE_MANAGEMENT_DISABLE: "1"
+    ports:
+      - "127.0.0.1:33083:8000"
+
+  # Creates the test buckets once the server answers, then exits. CloudServer only recognises
+  # a few host names (`localhost` among them), so the requests are signed for `localhost` and
+  # routed to the `s3` container with --connect-to.
+  s3-init:
+    image: curlimages/curl:latest
+    container_name: tenancy-rust-s3-init
+    depends_on:
+      - s3
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        for bucket in tenancy-a tenancy-b; do
+          until curl -sf -o /dev/null --connect-to localhost:8000:s3:8000 \
+              --aws-sigv4 "aws:amz:us-east-1:s3" --user tenancy:tenancy-secret \
+              -X PUT "http://localhost:8000/$$bucket"; do sleep 1; done
+          echo "created $$bucket"
+        done
