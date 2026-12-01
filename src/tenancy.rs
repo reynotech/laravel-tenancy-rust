@@ -51,16 +51,22 @@ impl Tenancy {
     /// Scopes nest: when `work` returns (or fails, or is dropped) the previous tenant, or the
     /// central context, is restored.
     pub async fn run<F: Future>(tenant: &Tenant, work: F) -> laravel::Result<F::Output> {
+        Self::run_for(&tenant.id, work).await
+    }
+
+    /// Like [`run`](Self::run), from a tenant id. It does not check that the tenant exists:
+    /// use it with an id you got from a trusted lookup, such as the resolver cache.
+    pub async fn run_for<F: Future>(tenant_id: &str, work: F) -> laravel::Result<F::Output> {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
-        let connection = Self::register_connection(&config, &tenant.id);
+        let connection = Self::register_connection(&config, tenant_id);
 
         let _restore = Restore(Self::tenant_id());
-        context::add(CONTEXT_KEY, tenant.id.clone());
-        laravel::event::dispatch(TenancyInitialized(tenant.clone())).await?;
+        context::add(CONTEXT_KEY, tenant_id.to_owned());
+        laravel::event::dispatch(TenancyInitialized(tenant_id.to_owned())).await?;
 
         let output = db::using_connection(connection, work).await;
 
-        laravel::event::dispatch(TenancyEnded(tenant.clone())).await?;
+        laravel::event::dispatch(TenancyEnded(tenant_id.to_owned())).await?;
         Ok(output)
     }
 

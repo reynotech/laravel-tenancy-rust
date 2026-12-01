@@ -13,6 +13,7 @@ pub fn service_provider() -> impl ServiceProvider {
         .register(|app| {
             crate::cache::register(app.cache());
             crate::storage_disks::register(app);
+            crate::resolvers_cache::register(app);
         })
         .command::<commands::TenantsList>()
         .command::<commands::TenantsCreate>()

@@ -1,12 +1,13 @@
 use crate::models::Tenant;
 
-/// Dispatched after `Tenancy::run` switched the connection to the tenant's database.
+/// Dispatched after `Tenancy::run` switched the connection to the tenant's database. Carries the
+/// tenant id: the scope can start from an id alone, without loading the tenant row.
 #[derive(Clone, Debug)]
-pub struct TenancyInitialized(pub Tenant);
+pub struct TenancyInitialized(pub String);
 
 /// Dispatched when the scope given to `Tenancy::run` finishes.
 #[derive(Clone, Debug)]
-pub struct TenancyEnded(pub Tenant);
+pub struct TenancyEnded(pub String);
 
 #[derive(Clone, Debug)]
 pub struct TenantCreated(pub Tenant);

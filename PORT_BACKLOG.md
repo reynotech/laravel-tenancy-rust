@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (89 entries):** ✅ 24 · 🟡 17 · ⬜ 43 · ⛔ 5
+**Summary (90 entries):** ✅ 32 · 🟡 17 · ⬜ 36 · ⛔ 5
 
-Tests: 77 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 104 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -62,7 +62,7 @@ Tests: 77 integration tests (isolation, nested scopes, rollback, delete with ope
 | ⬜ | Concerns: HasDomains / HasDatabase / HasDataColumn / HasInternalKeys | P2 | `HasDataColumn` (a JSON `data` column with virtual attributes) is the most used. |
 | ⬜ | Concerns: GeneratesIds + UniqueIdentifierGenerators (UUID, UUIDv7, ULID, hex, int, string) | P2 | The caller passes the id today. |
 | ✅ | Concerns: ConvertsDomainsToLowercase |  | `creating`/`updating` model hooks on `Domain` + `normalize_domain` (lowercase, trim, no trailing dot); the request host and `central_domains` are normalized too. Bulk `insert`/updates skip hooks (documented). 9 tests. |
-| 🟡 | Concerns: EnsuresDomainIsNotOccupied | P2 | A duplicate domain (also by case) fails and `create` rolls back, tested; the typed `DomainOccupiedByOtherTenant` error is missing (today it is the database error). |
+| ✅ | Concerns: EnsuresDomainIsNotOccupied |  | The `Domain` `creating`/`updating` hooks raise the typed `Error::DomainOccupied` (409), also for a rename onto another tenant's domain, and `create` rolls back. Tested. |
 | ✅ | Domain uniqueness |  | Unique index + normalization: `ACME.test` and `acme.test` are the same domain. Tested on the 3 backends. |
 | ⬜ | Concerns: HasPending / pending tenants (+ Create/ClearPendingTenants commands) | P3 | Pool of pre-created tenants. |
 | ⬜ | Concerns: MaintenanceMode (+ Up/Down, CheckTenantForMaintenanceMode) | P3 |  |
@@ -73,9 +73,9 @@ Tests: 77 integration tests (isolation, nested scopes, rollback, delete with ope
 |---|---|---|---|
 | ✅ | DomainTenantResolver |  | `resolvers::by_domain`. Tested. |
 | ✅ | Subdomain |  | `resolvers::by_subdomain`. Tested. |
-| ⬜ | PathTenantResolver | P2 | `/{tenant}/...`; needs a route parameter extractor. |
-| ⬜ | RequestDataTenantResolver (header / query) | P2 |  |
-| ⬜ | CachedTenantResolver | P2 | Every request makes 2 central queries today. Depends on the cache bootstrapper. |
+| ✅ | PathTenantResolver |  | `resolvers::by_tenant_id` behind `initialize_by_path`; the route parameter name is `TenancyConfig::path_parameter` (default `tenant`). Handlers should read params by name, not as a positional tuple. Values that cannot be a tenant id are a 404. |
+| ✅ | RequestDataTenantResolver (header / query) |  | `initialize_by_request_data`: header `X-Tenant` first, then query `tenant` (both configurable, either can be off). No identifier is a 400, an unknown one a 404. |
+| ✅ | CachedTenantResolver |  | `TenancyConfig::resolver_cache_store` (any non-tenant store) caches domain->tenant and tenant-id lookups; hits cost no database query. Entries live under a generation counter, so any model change to a domain or tenant (and `Tenants::delete`) invalidates everything with one increment; `forget_cached_resolutions()` does it by hand after bulk writes. Misses are never cached. 8 tests. |
 
 ## Middleware
 
@@ -83,11 +83,11 @@ Tests: 77 integration tests (isolation, nested scopes, rollback, delete with ope
 |---|---|---|---|
 | ✅ | InitializeTenancyByDomain |  | Tested over HTTP. |
 | ✅ | InitializeTenancyBySubdomain |  | Tested over HTTP. |
-| ✅ | PreventAccessFromUnwantedDomains (central side only) |  | `prevent_access_from_central_domains`. Tested. The opposite mode (RouteMode) is missing. |
-| ⬜ | InitializeTenancyByDomainOrSubdomain | P2 |  |
-| ⬜ | InitializeTenancyByPath | P2 |  |
-| ⬜ | InitializeTenancyByRequestData / ByOriginHeader | P2 |  |
-| ⬜ | IdentificationMiddleware (customizable onFail) | P2 | It always fails with a 404 today. |
+| ✅ | PreventAccessFromUnwantedDomains |  | `prevent_access_from_central_domains` (tenant routes) and `prevent_access_from_tenant_domains` (central routes). Tested. The per-route `RouteMode` enum and `CloneRoutesAsTenant` are still missing. |
+| ✅ | InitializeTenancyByDomainOrSubdomain |  | `initialize_by_domain_or_subdomain`. Tested. |
+| ✅ | InitializeTenancyByPath |  | `initialize_by_path`. Tested, including a renamed parameter and a route without it (500, not 404). |
+| ✅ | InitializeTenancyByRequestData / ByOriginHeader |  | `initialize_by_request_data` and `initialize_by_origin_header` (the `Origin` host is resolved as a domain or subdomain). Tested. |
+| ✅ | IdentificationMiddleware (customizable onFail) |  | `TenancyConfig::on_identification_failure`: a `fn(&Request, Error) -> Result<Response>`. Only identification failures reach it; misconfiguration and database errors still fail normally. Tested. |
 | ⬜ | ScopeSessions | P3 |  |
 | ⬜ | Enums Context / RouteMode, DealsWithRouteContexts, CloneRoutesAsTenant | P3 |  |
 
@@ -136,7 +136,7 @@ Tests: 77 integration tests (isolation, nested scopes, rollback, delete with ope
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | TenancyInitialized / TenancyEnded / TenantCreated / TenantDeleted |  | Dispatched by `Tenancy::run` and `Tenants::*`. |
+| ✅ | TenancyInitialized / TenancyEnded / TenantCreated / TenantDeleted |  | Dispatched by `Tenancy::run`/`run_for` and `Tenants::*`. The tenancy events carry the tenant id (the scope can start from an id alone). |
 | ⬜ | The rest (~40): Bootstrapping/Bootstrapped, Creating*/Saved*/Updating* for Tenant and Domain, Database*, Pending*, Maintenance*, Storage* | P2 | The Domain events and the `*ing` ones are the most used for hooks. |
 | ✅ | Listeners (BootstrapTenancy, RevertToCentralContext, UseTenantConnection...) |  | Not needed: the scope does that work. |
 
@@ -144,7 +144,7 @@ Tests: 77 integration tests (isolation, nested scopes, rollback, delete with ope
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | Typed exceptions (TenantCouldNotBeIdentified*, TenancyNotInitialized, TenantIsPending, DomainOccupied...) | P2 | Only `Error::InvalidId`, `TenantExists` and `EmptyDomain`; every other failure is a generic 404. |
+| 🟡 | Typed exceptions | P3 | `Error` derives `Status`, so every variant answers with its own HTTP status. Identification: `TenantNotFoundOnDomain`, `NotASubdomain`, `TenantNotFound`, `MissingTenantIdentifier`(400), `CentralDomain`, `NotACentralDomain`, `RouteIsMissingTenantParameter`(500). Missing: `TenancyNotInitialized` and `TenantIsPending`. |
 
 ## Project
 
@@ -153,6 +153,7 @@ Tests: 77 integration tests (isolation, nested scopes, rollback, delete with ope
 | ✅ | Test suite on 3 backends (SQLite, MySQL 8.4, PostgreSQL 17) + S3 |  | `TENANCY_TEST_DB=mysql|postgres`; Quay `tenancy-mysql` (33081), `tenancy-postgres` (33082) and `tenancy-s3` (33083, an in-memory S3 server plus a sidecar that creates two buckets), all from `docker-compose.yml`. The S3 tests need `--features s3`. |
 | ✅ | git init + LICENSE.md (MIT, crediting archtechx/tenancy) |  | Repository on `main` with the initial commit. The copyright holder is a placeholder (`tenancy-rust contributors`). |
 | ⛔ | CI on GitHub Actions |  | Dropped by project decision: tests run locally against Quay (`tenancy-mysql`, `tenancy-postgres`). |
+| 🟡 | Framework docs `main` are ahead of laravel-rust 0.1.0 | P3 | Examples that do not compile on 0.1.0: `laravel::exceptions::Status` is `laravel::errors::Status`, `request.query(name)` does not exist (only the typed `query::<T>()`). Always check the registry source of the pinned version, not just the docs. |
 | ✅ | Language |  | Everything in the repository (code, comments, messages, docs) is in English. |
 | ⬜ | Doctest in lib.rs (currently `ignore`) | P2 |  |
 | 🟡 | Re-export `Migrator` in laravel-rust | P2 | We depend on the internal crate `laravel-rust-database =0.1.0` today. Ask upstream for the re-export. |

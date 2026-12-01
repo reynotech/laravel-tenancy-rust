@@ -1,0 +1,68 @@
+//! The package's typed errors. Each one carries the HTTP status it should answer with, so a
+//! handler or middleware that returns it with `?` responds correctly.
+//! Match one with `error.downcast_ref::<tenancy::Error>()`.
+
+use laravel::errors::Status;
+
+#[derive(Debug, thiserror::Error, Status)]
+pub enum Error {
+    #[error("tenant id `{0}` may only contain letters, numbers, `_` and `-`")]
+    #[status(422)]
+    InvalidId(String),
+    #[error("tenant `{0}` already exists")]
+    #[status(409)]
+    TenantExists(String),
+    #[error("a domain cannot be empty")]
+    #[status(422)]
+    EmptyDomain,
+    #[error("domain `{0}` is already used by a tenant")]
+    #[status(409)]
+    DomainOccupied(String),
+    #[error("path `{0}` would leave the tenant's storage directory")]
+    #[status(400)]
+    InvalidPath(String),
+    #[error("invalid storage disk: {0}")]
+    #[status(422)]
+    InvalidStorageDisk(String),
+    #[error("no `storage_disk` is configured (set `TenancyConfig::storage_disk`)")]
+    NoStorageDisk,
+
+    // Identification: the request could not be tied to a tenant.
+    #[error("no tenant is registered on domain `{0}`")]
+    #[status(404)]
+    TenantNotFoundOnDomain(String),
+    #[error("`{0}` is not a subdomain of a central domain")]
+    #[status(404)]
+    NotASubdomain(String),
+    #[error("no tenant has the id `{0}`")]
+    #[status(404)]
+    TenantNotFound(String),
+    #[error("the request carries no tenant identifier (header or query parameter)")]
+    #[status(400)]
+    MissingTenantIdentifier,
+    #[error("the route has no `{0}` parameter to identify the tenant")]
+    #[status(500)]
+    RouteIsMissingTenantParameter(String),
+    #[error("`{0}` is a central domain, tenants are not served from it")]
+    #[status(404)]
+    CentralDomain(String),
+    #[error("`{0}` is not a central domain, this route is for the central application")]
+    #[status(404)]
+    NotACentralDomain(String),
+}
+
+impl Error {
+    /// Whether this error means "the request could not be tied to a tenant", as opposed to a
+    /// misconfiguration or a failure of the system underneath.
+    pub fn is_identification_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::TenantNotFoundOnDomain(_)
+                | Self::NotASubdomain(_)
+                | Self::TenantNotFound(_)
+                | Self::MissingTenantIdentifier
+                | Self::CentralDomain(_)
+                | Self::NotACentralDomain(_)
+        )
+    }
+}

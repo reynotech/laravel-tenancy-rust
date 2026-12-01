@@ -7,6 +7,12 @@ use laravel::db::Migrations;
 /// connection with this name (usually pointing at the same database as its default connection).
 pub const CENTRAL_CONNECTION: &str = "central";
 
+/// Called when a request cannot be tied to a tenant (`IdentificationMiddleware::$onFail` in PHP).
+/// Return a response to answer in place of the error, or the error to keep the default (a 404).
+/// Only identification failures reach it; misconfiguration and database errors do not.
+pub type OnIdentificationFailure =
+    fn(&laravel::http::Request, laravel::Error) -> laravel::Result<laravel::http::Response>;
+
 /// Package configuration. Defaults come from the environment; the application overrides any
 /// field in `Application::configure().with_config(...)`.
 #[derive(Clone, Debug)]
@@ -32,6 +38,20 @@ pub struct TenancyConfig {
     pub storage_allow_private_endpoints: bool,
     /// How long a resolved tenant disk is reused before the configuration is read again.
     pub storage_cache_ttl: std::time::Duration,
+    /// Cache store for resolved domains and tenants (`CachedTenantResolver` in PHP). `None` turns
+    /// it off. It must be a store that is not scoped per tenant, because resolution happens
+    /// before a tenant is known.
+    pub resolver_cache_store: Option<String>,
+    /// How long a resolution is kept. Changes made through the models invalidate it at once.
+    pub resolver_cache_ttl: std::time::Duration,
+    /// Name of the route parameter that carries the tenant for `initialize_by_path`.
+    pub path_parameter: String,
+    /// Header that carries the tenant id for `initialize_by_request_data`. `None` ignores headers.
+    pub request_data_header: Option<String>,
+    /// Query parameter that carries the tenant id for `initialize_by_request_data`.
+    pub request_data_query: Option<String>,
+    /// What to do with a request that no tenant claims. `None` answers with the error (404).
+    pub on_identification_failure: Option<OnIdentificationFailure>,
     /// Prefix of the runtime connection registered for each tenant.
     pub connection_prefix: String,
     /// Migrations that run once per tenant database (the PHP `database/migrations/tenant`).
@@ -47,6 +67,12 @@ impl Default for TenancyConfig {
             database_suffix: String::new(),
             tenant_url_template: String::new(),
             storage_disk: None,
+            resolver_cache_store: None,
+            resolver_cache_ttl: std::time::Duration::from_secs(300),
+            path_parameter: "tenant".into(),
+            request_data_header: Some("X-Tenant".into()),
+            request_data_query: Some("tenant".into()),
+            on_identification_failure: None,
             storage_local_roots: Vec::new(),
             storage_allow_private_endpoints: false,
             storage_cache_ttl: std::time::Duration::from_secs(30),
@@ -74,6 +100,20 @@ impl TenancyConfig {
                 .get("TENANCY_DATABASE_URL")
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
+            resolver_cache_store: env.get("TENANCY_RESOLVER_CACHE_STORE"),
+            resolver_cache_ttl: defaults.resolver_cache_ttl,
+            path_parameter: env
+                .get("TENANCY_PATH_PARAMETER")
+                .unwrap_or(defaults.path_parameter),
+            request_data_header: env
+                .get::<String>("TENANCY_REQUEST_DATA_HEADER")
+                .map(|v| Some(v).filter(|v| !v.is_empty()))
+                .unwrap_or(defaults.request_data_header),
+            request_data_query: env
+                .get::<String>("TENANCY_REQUEST_DATA_QUERY")
+                .map(|v| Some(v).filter(|v| !v.is_empty()))
+                .unwrap_or(defaults.request_data_query),
+            on_identification_failure: None,
             storage_local_roots: env
                 .get::<String>("TENANCY_STORAGE_LOCAL_ROOTS")
                 .map(|list| list.split(',').map(|p| p.trim().into()).collect())

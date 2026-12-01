@@ -26,7 +26,16 @@ pub struct Domain {
 impl Hooks for Domain {
     async fn creating(domain: &mut Draft<Self>) -> laravel::Result<()> {
         if let Some(name) = domain.get(Domain::domain).cloned() {
-            domain.set(Domain::domain, crate::resolvers::normalize_domain(&name)?);
+            let name = crate::resolvers::normalize_domain(&name)?;
+            let taken = Domain::query()
+                .filter(Domain::domain.eq(name.clone()))
+                .first()
+                .await?
+                .is_some();
+            if taken {
+                return Err(crate::Error::DomainOccupied(name).into());
+            }
+            domain.set(Domain::domain, name);
         }
         Ok(())
     }
@@ -34,6 +43,14 @@ impl Hooks for Domain {
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
         if changes.has(Domain::domain) {
             self.domain = crate::resolvers::normalize_domain(&self.domain)?;
+            let taken = Domain::query()
+                .filter(Domain::domain.eq(self.domain.clone()) & Domain::id.ne(self.id))
+                .first()
+                .await?
+                .is_some();
+            if taken {
+                return Err(crate::Error::DomainOccupied(self.domain.clone()).into());
+            }
         }
         Ok(())
     }

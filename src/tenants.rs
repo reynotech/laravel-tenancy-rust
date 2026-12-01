@@ -1,6 +1,7 @@
 //! Tenant lifecycle. PHP runs `CreateDatabase` -> `MigrateDatabase` -> `SeedDatabase` as queued
 //! jobs from a pipeline; here they are plain async steps you can also call from your own job.
 
+use crate::Error;
 use crate::config::{CENTRAL_CONNECTION, TenancyConfig};
 use crate::events::{TenantCreated, TenantDeleted};
 use crate::models::{Domain, Tenant};
@@ -8,22 +9,6 @@ use crate::tenancy::Tenancy;
 use laravel::db::{self, sqlx::AssertSqlSafe};
 use laravel::model::create;
 use laravel_database::db::migrations::Migrator;
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("tenant id `{0}` may only contain letters, numbers, `_` and `-`")]
-    InvalidId(String),
-    #[error("tenant `{0}` already exists")]
-    TenantExists(String),
-    #[error("a domain cannot be empty")]
-    EmptyDomain,
-    #[error("path `{0}` would leave the tenant's storage directory")]
-    InvalidPath(String),
-    #[error("invalid storage disk: {0}")]
-    InvalidStorageDisk(String),
-    #[error("no `storage_disk` is configured (set `TenancyConfig::storage_disk`)")]
-    NoStorageDisk,
-}
 
 /// Ids end up inside `CREATE DATABASE`, which cannot be parameterised.
 pub(crate) fn assert_safe(id: &str) -> laravel::Result<()> {
@@ -116,6 +101,8 @@ impl Tenants {
         })
         .await?;
 
+        // Bulk deletes skip model events, so drop the cached resolutions by hand.
+        crate::resolvers::forget_cached().await?;
         laravel::event::dispatch(TenantDeleted(id.to_owned())).await
     }
 

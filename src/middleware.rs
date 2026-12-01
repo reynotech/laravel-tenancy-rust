@@ -1,38 +1,155 @@
-use crate::config::TenancyConfig;
-use crate::{resolvers, tenancy::Tenancy};
-use laravel::http::{Next, Request, Response, middleware};
+//! Identification middleware: each one resolves the tenant from the request and runs the rest of
+//! the request inside its scope. Attach the one that fits to the routes that belong to tenants.
 
-/// Initialize tenancy from the request host (`InitializeTenancyByDomain`).
-/// Attach to the routes that belong to tenants: `route.middleware(initialize_by_domain)`.
+use crate::config::TenancyConfig;
+use crate::tenancy::Tenancy;
+use crate::{Error, resolvers};
+use laravel::http::{Next, Request, Response, middleware};
+use laravel::routing::Params;
+use std::collections::HashMap;
+
+fn config() -> TenancyConfig {
+    laravel::config::config().section::<TenancyConfig>().clone()
+}
+
+/// A query parameter, undecoded. Tenant ids only hold `[A-Za-z0-9_-]`, so a percent-encoded value
+/// cannot be one and is not found.
+fn query_parameter(request: &Request, name: &str) -> Option<String> {
+    request
+        .uri()
+        .query()?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// Run the request for the tenant, or fail the way the application chose.
+async fn identify(
+    request: Request,
+    next: Next,
+    resolved: laravel::Result<String>,
+) -> laravel::Result<Response> {
+    match resolved {
+        Ok(tenant_id) => Tenancy::run_for(&tenant_id, next.run(request)).await,
+        Err(error) => {
+            let is_identification = error
+                .downcast_ref::<Error>()
+                .is_some_and(Error::is_identification_failure);
+            match config().on_identification_failure {
+                Some(on_failure) if is_identification => on_failure(&request, error),
+                _ => Err(error),
+            }
+        }
+    }
+}
+
+/// `InitializeTenancyByDomain`: the request host is a tenant's domain.
 #[middleware]
 pub async fn initialize_by_domain(request: Request, next: Next) -> laravel::Result<Response> {
-    let host = request.host().to_owned();
-    match resolvers::by_domain(&host).await? {
-        Some(tenant) => Tenancy::run(&tenant, next.run(request)).await,
-        None => Err(laravel::abort(404)),
-    }
+    let resolved = resolvers::by_domain(&request.host()).await;
+    identify(request, next, resolved).await
 }
 
-/// Initialize tenancy from `{tenant}.central-domain` (`InitializeTenancyBySubdomain`).
+/// `InitializeTenancyBySubdomain`: the request host is `<tenant>.<central domain>`.
 #[middleware]
 pub async fn initialize_by_subdomain(request: Request, next: Next) -> laravel::Result<Response> {
-    let host = request.host().to_owned();
-    let config = laravel::config::config().section::<TenancyConfig>().clone();
-    match resolvers::by_subdomain(&host, &config).await? {
-        Some(tenant) => Tenancy::run(&tenant, next.run(request)).await,
-        None => Err(laravel::abort(404)),
-    }
+    let resolved = resolvers::by_subdomain(&request.host(), &config()).await;
+    identify(request, next, resolved).await
 }
 
-/// 404 on central domains (`PreventAccessFromCentralDomains`) for tenant-only routes.
+/// `InitializeTenancyByDomainOrSubdomain`: a subdomain of a central domain is resolved as a
+/// subdomain, any other host as a domain.
+#[middleware]
+pub async fn initialize_by_domain_or_subdomain(
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    let resolved = resolvers::by_domain_or_subdomain(&request.host(), &config()).await;
+    identify(request, next, resolved).await
+}
+
+/// `InitializeTenancyByPath`: the tenant id is the route parameter named by
+/// `TenancyConfig::path_parameter` (`tenant`), as in `/{tenant}/dashboard`.
+///
+/// Handlers behind it still receive that parameter; read parameters by name (a struct or a map)
+/// rather than as a positional tuple, so the extra segment does not get in the way.
+#[middleware]
+pub async fn initialize_by_path(
+    params: Params<HashMap<String, String>>,
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    let name = config().path_parameter;
+    let resolved = match params.0.get(&name) {
+        Some(id) => resolvers::by_tenant_id(id).await,
+        None => Err(Error::RouteIsMissingTenantParameter(name).into()),
+    };
+    identify(request, next, resolved).await
+}
+
+/// `InitializeTenancyByRequestData`: the tenant id comes in a header (`X-Tenant`) or a query
+/// parameter (`tenant`), as configured in `TenancyConfig`.
+#[middleware]
+pub async fn initialize_by_request_data(request: Request, next: Next) -> laravel::Result<Response> {
+    let config = config();
+    let id = config
+        .request_data_header
+        .as_deref()
+        .and_then(|name| request.header(name))
+        .map(str::to_owned)
+        .or_else(|| {
+            config
+                .request_data_query
+                .as_deref()
+                .and_then(|name| query_parameter(&request, name))
+        })
+        .filter(|id| !id.is_empty());
+    let resolved = match id {
+        Some(id) => resolvers::by_tenant_id(&id).await,
+        None => Err(Error::MissingTenantIdentifier.into()),
+    };
+    identify(request, next, resolved).await
+}
+
+/// `InitializeTenancyByOriginHeader`: the host of the `Origin` header is the tenant's domain or
+/// subdomain. For API requests made by a tenant's own front end.
+#[middleware]
+pub async fn initialize_by_origin_header(
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    let config = config();
+    let resolved = match request.header("origin").and_then(resolvers::origin_host) {
+        Some(host) => resolvers::by_domain_or_subdomain(&host, &config).await,
+        None => Err(Error::MissingTenantIdentifier.into()),
+    };
+    identify(request, next, resolved).await
+}
+
+/// 404 on central domains (`PreventAccessFromUnwantedDomains`, tenant routes).
 #[middleware]
 pub async fn prevent_access_from_central_domains(
     request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
-    let config = laravel::config::config().section::<TenancyConfig>().clone();
-    if resolvers::is_central(&request.host(), &config) {
-        return Err(laravel::abort(404));
+    let host = request.host();
+    if resolvers::is_central(&host, &config()) {
+        return Err(Error::CentralDomain(host).into());
+    }
+    Ok(next.run(request).await)
+}
+
+/// 404 on any host that is not a central domain (`PreventAccessFromUnwantedDomains`, central
+/// routes): keeps the central application off tenants' domains.
+#[middleware]
+pub async fn prevent_access_from_tenant_domains(
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response> {
+    let host = request.host();
+    if !resolvers::is_central(&host, &config()) {
+        return Err(Error::NotACentralDomain(host).into());
     }
     Ok(next.run(request).await)
 }

@@ -164,3 +164,67 @@ async fn an_empty_domain_is_rejected_and_nothing_is_left(app: Application) {
     assert!(Tenants::all().await.unwrap().is_empty());
     assert!(!common::database_exists("acme").await);
 }
+
+#[laravel::test(app = create)]
+async fn an_occupied_domain_is_a_typed_conflict(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+
+    let error = Tenants::create("beta", &["ACME.test"]).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error.downcast_ref::<tenancy::Error>(),
+            Some(tenancy::Error::DomainOccupied(d)) if d == "acme.test"
+        ),
+        "{error}"
+    );
+    assert_eq!(error.status().as_u16(), 409);
+}
+
+#[laravel::test(app = create)]
+async fn renaming_a_domain_onto_another_tenants_domain_is_refused(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+    Tenants::create("beta", &["beta.test"]).await.unwrap();
+
+    let error = Tenancy::central(async {
+        let mut domain = Domain::query()
+            .filter(Domain::domain.eq("beta.test".to_owned()))
+            .first()
+            .await
+            .unwrap()
+            .unwrap();
+        update!(domain {
+            domain: "ACME.Test".to_owned()
+        })
+        .await
+        .unwrap_err()
+    })
+    .await;
+
+    assert!(
+        matches!(
+            error.downcast_ref::<tenancy::Error>(),
+            Some(tenancy::Error::DomainOccupied(_))
+        ),
+        "{error}"
+    );
+    assert_eq!(stored_domains().await.len(), 2);
+}
+
+#[laravel::test(app = create)]
+async fn saving_a_domain_without_renaming_it_is_not_a_conflict(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+
+    Tenancy::central(async {
+        let mut domain = Domain::query().first().await.unwrap().unwrap();
+        update!(domain {
+            tenant_id: "acme".to_owned()
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+}

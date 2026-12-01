@@ -15,6 +15,7 @@
 mod cache;
 mod commands;
 mod config;
+mod error;
 mod events;
 mod filesystem;
 mod install;
@@ -23,23 +24,27 @@ mod models;
 mod provider;
 mod queue;
 mod resolvers;
+mod resolvers_cache;
 mod storage_disks;
 mod tenancy;
 mod tenants;
 
 pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{TenantsCreate, TenantsList, TenantsMigrate};
-pub use config::{CENTRAL_CONNECTION, TenancyConfig};
+pub use config::{CENTRAL_CONNECTION, OnIdentificationFailure, TenancyConfig};
+pub use error::Error;
 pub use events::{TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted};
 pub use filesystem::TenantDisk;
 pub use laravel::Result;
 pub use middleware::{
-    initialize_by_domain, initialize_by_subdomain, prevent_access_from_central_domains,
+    initialize_by_domain, initialize_by_domain_or_subdomain, initialize_by_origin_header,
+    initialize_by_path, initialize_by_request_data, initialize_by_subdomain,
+    prevent_access_from_central_domains, prevent_access_from_tenant_domains,
 };
 pub use models::{Domain, Tenant};
 pub use provider::service_provider;
 pub use queue::tenant_scoped;
-pub use resolvers::normalize_domain;
+pub use resolvers::{forget_cached as forget_cached_resolutions, normalize_domain};
 pub use storage_disks::{DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage};
 pub use tenancy::Tenancy;
-pub use tenants::{Error, Tenants};
+pub use tenants::Tenants;

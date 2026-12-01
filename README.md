@@ -15,7 +15,7 @@ TENANCY_TEST_DB=postgres cargo test --features sqlite,postgres
 cargo test --features sqlite,s3     # includes the per-tenant S3 disk tests
 ```
 
-All three backends run the same tests (77 with the `s3` feature). On MySQL and PostgreSQL each test gets its own central and tenant databases;
+All three backends run the same tests (104 with the `s3` feature). On MySQL and PostgreSQL each test gets its own central and tenant databases;
 leftovers from earlier runs are dropped when a test binary starts.
 
 ## Port status
