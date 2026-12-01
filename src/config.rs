@@ -23,6 +23,15 @@ pub struct TenancyConfig {
     /// Disk that holds tenant files (see `TenantDisk`). When set, deleting a tenant also deletes
     /// `tenants/<id>/` on that disk. `None` leaves files alone.
     pub storage_disk: Option<String>,
+    /// Directories where a tenant's own `local` disk may have its root (the root itself or any
+    /// directory below it). Empty means no tenant may configure a local disk: without a list,
+    /// whoever configures the disk could point it at any directory the process can read.
+    pub storage_local_roots: Vec<std::path::PathBuf>,
+    /// Allow a tenant's S3 endpoint to be a loopback, private or link-local address. Off by
+    /// default so a tenant cannot aim the server at its own network or at a cloud metadata service.
+    pub storage_allow_private_endpoints: bool,
+    /// How long a resolved tenant disk is reused before the configuration is read again.
+    pub storage_cache_ttl: std::time::Duration,
     /// Prefix of the runtime connection registered for each tenant.
     pub connection_prefix: String,
     /// Migrations that run once per tenant database (the PHP `database/migrations/tenant`).
@@ -38,6 +47,9 @@ impl Default for TenancyConfig {
             database_suffix: String::new(),
             tenant_url_template: String::new(),
             storage_disk: None,
+            storage_local_roots: Vec::new(),
+            storage_allow_private_endpoints: false,
+            storage_cache_ttl: std::time::Duration::from_secs(30),
             connection_prefix: "tenant_".into(),
             tenant_migrations: Migrations::default(),
         }
@@ -62,6 +74,14 @@ impl TenancyConfig {
                 .get("TENANCY_DATABASE_URL")
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
+            storage_local_roots: env
+                .get::<String>("TENANCY_STORAGE_LOCAL_ROOTS")
+                .map(|list| list.split(',').map(|p| p.trim().into()).collect())
+                .unwrap_or(defaults.storage_local_roots),
+            storage_allow_private_endpoints: env
+                .get("TENANCY_STORAGE_ALLOW_PRIVATE_ENDPOINTS")
+                .unwrap_or(defaults.storage_allow_private_endpoints),
+            storage_cache_ttl: defaults.storage_cache_ttl,
             connection_prefix: defaults.connection_prefix,
             tenant_migrations: defaults.tenant_migrations,
         }

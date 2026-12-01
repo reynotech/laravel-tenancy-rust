@@ -23,6 +23,7 @@ mod models;
 mod provider;
 mod queue;
 mod resolvers;
+mod storage_disks;
 mod tenancy;
 mod tenants;
 
@@ -39,5 +40,6 @@ pub use models::{Domain, Tenant};
 pub use provider::service_provider;
 pub use queue::tenant_scoped;
 pub use resolvers::normalize_domain;
+pub use storage_disks::{DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage};
 pub use tenancy::Tenancy;
 pub use tenants::{Error, Tenants};

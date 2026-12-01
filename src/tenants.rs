@@ -19,10 +19,14 @@ pub enum Error {
     EmptyDomain,
     #[error("path `{0}` would leave the tenant's storage directory")]
     InvalidPath(String),
+    #[error("invalid storage disk: {0}")]
+    InvalidStorageDisk(String),
+    #[error("no `storage_disk` is configured (set `TenancyConfig::storage_disk`)")]
+    NoStorageDisk,
 }
 
 /// Ids end up inside `CREATE DATABASE`, which cannot be parameterised.
-fn assert_safe(id: &str) -> laravel::Result<()> {
+pub(crate) fn assert_safe(id: &str) -> laravel::Result<()> {
     let ok = !id.is_empty()
         && id
             .chars()
@@ -97,6 +101,7 @@ impl Tenants {
 
         Tenancy::forget_connection(&config, id);
         Self::delete_storage(&config, id).await?;
+        crate::storage_disks::TenantStorage::delete_rows(id).await?;
         Self::drop_database(&config, id).await?;
         Tenancy::central(async {
             Domain::query()

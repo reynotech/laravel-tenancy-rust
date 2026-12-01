@@ -10,7 +10,10 @@ pub fn service_provider() -> impl ServiceProvider {
             config.set(TenancyConfig::from_env(env));
         })
         .migrations(laravel::db::migrations!("migrations"))
-        .register(|app| crate::cache::register(app.cache()))
+        .register(|app| {
+            crate::cache::register(app.cache());
+            crate::storage_disks::register(app);
+        })
         .command::<commands::TenantsList>()
         .command::<commands::TenantsCreate>()
         .command::<commands::TenantsMigrate>()

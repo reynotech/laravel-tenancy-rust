@@ -5,42 +5,43 @@
 //! applications cannot extend, so the same effect needs an explicit wrapper: use
 //! [`TenantDisk`] where PHP code would call `Storage::disk('local')`.
 //!
-//! Inside a tenant scope every path lives under `tenants/<id>/`. Outside one (the central
-//! context) paths are used as given, so the central application sees the whole disk.
+//! Inside a tenant scope a [`TenantDisk::disk`] puts every path under `tenants/<id>/`. A
+//! [`TenantDisk::for_purpose`] goes further and uses the disk the tenant configured for that
+//! purpose (`storage_disks`), falling back to the shared disk. Outside a tenant scope (the
+//! central context) paths are used as given, so the central application sees the whole disk.
 
+use crate::storage_disks::TenantStorage;
 use crate::tenancy::Tenancy;
 use laravel::storage::{self, Bytes, Contents, Disk};
 
-/// A [`Disk`] whose paths are rooted at the current tenant's directory.
 #[derive(Clone)]
-pub struct TenantDisk {
-    disk: Disk,
+enum Source {
+    /// One named disk, shared by every tenant and rooted per tenant.
+    Fixed(Disk),
+    /// Whatever disk the current tenant configured for this purpose.
+    Purpose(String),
 }
 
-impl TenantDisk {
-    pub fn new(disk: Disk) -> Self {
-        Self { disk }
-    }
+/// A disk whose paths are confined to the current tenant.
+#[derive(Clone)]
+pub struct TenantDisk {
+    source: Source,
+}
 
-    /// The configured disk called `name`, wrapped.
-    pub fn disk(name: &str) -> laravel::Result<Self> {
-        Ok(Self::new(storage::disk(name)?))
-    }
+/// The disk to use for one call, and how to map the caller's path onto it.
+struct Backend {
+    disk: Disk,
+    /// Directory on the disk where the tenant's files live.
+    prefix: Option<String>,
+    /// Inside a tenant scope paths may not leave the tenant's directory.
+    confine: bool,
+}
 
-    /// Directory that holds a tenant's files on the underlying disk.
-    pub fn root_of(tenant_id: &str) -> String {
-        format!("tenants/{tenant_id}")
-    }
-
-    /// Map a path given by the application to the path on the underlying disk.
-    ///
-    /// Inside a tenant scope the path must stay inside the tenant's directory, so `..` segments,
-    /// absolute paths, backslashes and NUL bytes are rejected: they would let one tenant name
-    /// another tenant's files.
-    pub fn resolve(path: &str) -> laravel::Result<String> {
-        let Some(tenant) = Tenancy::tenant_id() else {
+impl Backend {
+    fn path(&self, path: &str) -> laravel::Result<String> {
+        if !self.confine {
             return Ok(path.to_owned());
-        };
+        }
         let escapes = path.starts_with('/')
             || path.contains('\\')
             || path.contains('\0')
@@ -49,62 +50,133 @@ impl TenantDisk {
             return Err(crate::Error::InvalidPath(path.to_owned()).into());
         }
         let path = path.trim_matches('/');
-        Ok(if path.is_empty() {
-            Self::root_of(&tenant)
-        } else {
-            format!("{}/{path}", Self::root_of(&tenant))
+        Ok(match (&self.prefix, path.is_empty()) {
+            (Some(prefix), true) => prefix.clone(),
+            (Some(prefix), false) => format!("{prefix}/{path}"),
+            (None, _) => path.to_owned(),
         })
+    }
+}
+
+impl TenantDisk {
+    /// Wrap a disk shared by every tenant.
+    pub fn new(disk: Disk) -> Self {
+        Self {
+            source: Source::Fixed(disk),
+        }
+    }
+
+    /// The configured disk called `name`, shared by every tenant and rooted per tenant.
+    pub fn disk(name: &str) -> laravel::Result<Self> {
+        Ok(Self::new(storage::disk(name)?))
+    }
+
+    /// The disk each tenant configured for `purpose` (`media`, `exports`...), or the shared
+    /// `TenancyConfig::storage_disk` rooted at `tenants/<id>/` when it configured none.
+    pub fn for_purpose(purpose: impl Into<String>) -> Self {
+        Self {
+            source: Source::Purpose(purpose.into()),
+        }
+    }
+
+    /// Directory that holds a tenant's files on the shared disk.
+    pub fn root_of(tenant_id: &str) -> String {
+        format!("tenants/{tenant_id}")
+    }
+
+    async fn backend(&self) -> laravel::Result<Backend> {
+        let tenant = Tenancy::tenant_id();
+        match (&self.source, tenant) {
+            (Source::Fixed(disk), tenant) => Ok(Backend {
+                disk: disk.clone(),
+                prefix: tenant.as_deref().map(Self::root_of),
+                confine: tenant.is_some(),
+            }),
+            (Source::Purpose(purpose), Some(tenant)) => {
+                let resolved = TenantStorage::resolve(&tenant, purpose).await?;
+                Ok(Backend {
+                    disk: resolved.disk,
+                    prefix: resolved.prefix,
+                    confine: true,
+                })
+            }
+            (Source::Purpose(_), None) => {
+                let config = laravel::config::config()
+                    .section::<crate::TenancyConfig>()
+                    .clone();
+                let name = config.storage_disk.ok_or(crate::Error::NoStorageDisk)?;
+                Ok(Backend {
+                    disk: storage::disk(&name)?,
+                    prefix: None,
+                    confine: false,
+                })
+            }
+        }
     }
 
     pub async fn put(&self, path: &str, contents: impl Contents) -> laravel::Result<()> {
-        self.disk.put(&Self::resolve(path)?, contents).await
+        let backend = self.backend().await?;
+        backend.disk.put(&backend.path(path)?, contents).await
     }
 
     pub async fn get(&self, path: &str) -> laravel::Result<Bytes> {
-        self.disk.get(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.get(&backend.path(path)?).await
     }
 
     pub async fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> laravel::Result<T> {
-        self.disk.json(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.json(&backend.path(path)?).await
     }
 
     pub async fn exists(&self, path: &str) -> laravel::Result<bool> {
-        self.disk.exists(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.exists(&backend.path(path)?).await
     }
 
     pub async fn missing(&self, path: &str) -> laravel::Result<bool> {
-        self.disk.missing(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.missing(&backend.path(path)?).await
     }
 
     pub async fn size(&self, path: &str) -> laravel::Result<u64> {
-        self.disk.size(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.size(&backend.path(path)?).await
     }
 
     pub async fn delete(&self, path: &str) -> laravel::Result<()> {
-        self.disk.delete(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.delete(&backend.path(path)?).await
     }
 
     pub async fn copy(&self, path: &str, destination: &str) -> laravel::Result<()> {
-        self.disk
-            .copy(&Self::resolve(path)?, &Self::resolve(destination)?)
+        let backend = self.backend().await?;
+        backend
+            .disk
+            .copy(&backend.path(path)?, &backend.path(destination)?)
             .await
     }
 
     pub async fn move_to(&self, path: &str, destination: &str) -> laravel::Result<()> {
-        self.disk
-            .move_to(&Self::resolve(path)?, &Self::resolve(destination)?)
+        let backend = self.backend().await?;
+        backend
+            .disk
+            .move_to(&backend.path(path)?, &backend.path(destination)?)
             .await
     }
 
     pub async fn make_directory(&self, path: &str) -> laravel::Result<()> {
-        self.disk.make_directory(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.make_directory(&backend.path(path)?).await
     }
 
     pub async fn directory_exists(&self, path: &str) -> laravel::Result<bool> {
-        self.disk.directory_exists(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.directory_exists(&backend.path(path)?).await
     }
 
     pub async fn delete_directory(&self, path: &str) -> laravel::Result<()> {
-        self.disk.delete_directory(&Self::resolve(path)?).await
+        let backend = self.backend().await?;
+        backend.disk.delete_directory(&backend.path(path)?).await
     }
 }
