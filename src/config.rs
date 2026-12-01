@@ -107,6 +107,14 @@ pub struct TenancyConfig {
     pub impersonation_ttl: std::time::Duration,
     /// How ids are generated for tenants created without one.
     pub id_generator: IdGenerator,
+    /// PostgreSQL 13+: drop a tenant's database with `WITH (FORCE)`, which disconnects any session
+    /// still using it (another worker, a console). Without it the drop fails while a session is
+    /// open. Off by default, because it cuts off whatever those sessions were doing.
+    pub force_drop_database: bool,
+    /// Scheme of the URLs `Tenants::url` builds.
+    pub tenant_url_scheme: String,
+    /// Port of the URLs `Tenants::url` builds. `None` leaves it out.
+    pub tenant_url_port: Option<u16>,
     /// Give every tenant its own database role (MySQL and PostgreSQL), with rights on its database
     /// alone (`PermissionControlledMySQLDatabaseManager` in PHP). The package generates the user
     /// and password, stores them encrypted in the tenant's data, and fills `{user}` and
@@ -138,6 +146,9 @@ impl Default for TenancyConfig {
             tenant_url_template: String::new(),
             storage_disk: None,
             id_generator: IdGenerator::None,
+            force_drop_database: false,
+            tenant_url_scheme: "https".into(),
+            tenant_url_port: None,
             database_users: false,
             schema_per_tenant: false,
             schema_extra_search_path: Vec::new(),
@@ -178,6 +189,11 @@ impl TenancyConfig {
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
             id_generator: defaults.id_generator,
+            force_drop_database: env.get("TENANCY_FORCE_DROP_DATABASE").unwrap_or(false),
+            tenant_url_scheme: env
+                .get("TENANCY_URL_SCHEME")
+                .unwrap_or(defaults.tenant_url_scheme),
+            tenant_url_port: env.get("TENANCY_URL_PORT"),
             database_users: env.get("TENANCY_DATABASE_USERS").unwrap_or(false),
             schema_per_tenant: env.get("TENANCY_SCHEMA_PER_TENANT").unwrap_or(false),
             schema_extra_search_path: defaults.schema_extra_search_path,

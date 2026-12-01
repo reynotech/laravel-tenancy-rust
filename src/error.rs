@@ -54,6 +54,9 @@ pub enum Error {
         "tenant `{0}` has no database credentials; it was created before `database_users` was on"
     )]
     MissingDatabaseCredentials(String),
+    #[error("tenant `{0}` has no domain to build a URL on")]
+    #[status(404)]
+    TenantHasNoDomain(String),
     #[error("tenant `{0}` does not exist")]
     #[status(404)]
     NoSuchTenant(String),

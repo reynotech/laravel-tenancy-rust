@@ -260,3 +260,47 @@ impl Command for TenantsImpersonationPurge {
         Ok(0)
     }
 }
+
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "tenants:storage:verify",
+    about = "Check every tenant's storage disks (exits 1 if any fails)"
+)]
+pub struct TenantsStorageVerify {
+    #[command(flatten)]
+    tenants: TenantsOption,
+}
+
+impl Command for TenantsStorageVerify {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let ids: Vec<Option<String>> = if self.tenants.tenants.is_empty() {
+            vec![None]
+        } else {
+            self.tenants
+                .selected()
+                .await?
+                .into_iter()
+                .map(|t| Some(t.id))
+                .collect()
+        };
+        let mut failed = 0;
+        for id in ids {
+            for check in crate::StorageDisk::verify_all(id.as_deref()).await? {
+                match &check.error {
+                    None => console.line(format!(
+                        "ok      {}  {} ({})",
+                        check.disk.tenant_id, check.disk.label, check.disk.driver
+                    )),
+                    Some(message) => {
+                        failed += 1;
+                        console.error(format!(
+                            "FAILED  {}  {} ({}): {message}",
+                            check.disk.tenant_id, check.disk.label, check.disk.driver
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(u8::from(failed > 0))
+    }
+}

@@ -436,6 +436,53 @@ impl StorageDisk {
     }
 }
 
+/// The outcome of checking one disk.
+#[derive(Debug)]
+pub struct DiskCheck {
+    pub disk: StorageDisk,
+    /// `None` when the disk works.
+    pub error: Option<String>,
+}
+
+impl StorageDisk {
+    /// Check every disk of a tenant, or of all tenants, with [`verify`](Self::verify). A disk that
+    /// fails dispatches [`StorageDiskFailed`](crate::StorageDiskFailed); the others are still
+    /// checked.
+    pub async fn verify_all(tenant_id: Option<&str>) -> laravel::Result<Vec<DiskCheck>> {
+        let disks = Tenancy::central(async {
+            match tenant_id {
+                Some(id) => {
+                    StorageDisk::query()
+                        .filter(StorageDisk::tenant_id.eq(id.to_owned()))
+                        .get()
+                        .await
+                }
+                None => StorageDisk::query().get().await,
+            }
+        })
+        .await?;
+        let mut checks = Vec::with_capacity(disks.len());
+        for mut disk in disks {
+            let error = match disk.verify().await {
+                Ok(()) => None,
+                Err(error) => {
+                    let message = error.to_string();
+                    laravel::event::dispatch(crate::StorageDiskFailed {
+                        tenant_id: disk.tenant_id.clone(),
+                        disk_id: disk.id,
+                        label: disk.label.clone(),
+                        message: message.clone(),
+                    })
+                    .await?;
+                    Some(message)
+                }
+            };
+            checks.push(DiskCheck { disk, error });
+        }
+        Ok(checks)
+    }
+}
+
 /// A disk and the directory inside it where the tenant's files live.
 #[derive(Clone)]
 pub(crate) struct Resolved {

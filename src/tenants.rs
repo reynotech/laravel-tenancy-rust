@@ -495,6 +495,34 @@ impl Tenants {
         }
     }
 
+    /// A URL on the tenant's first domain, for jobs, mail and commands that have no request to
+    /// take the host from (`RootUrlBootstrapper`). The scheme and port come from
+    /// `tenant_url_scheme` and `tenant_url_port`; `path` must be a local path.
+    pub async fn url(id: &str, path: &str) -> laravel::Result<String> {
+        crate::impersonation::assert_local_path(path)?;
+        if Self::find(id).await?.is_none() {
+            return Err(Error::NoSuchTenant(id.to_owned()).into());
+        }
+        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        let domain = Tenancy::central(async {
+            Domain::query()
+                .filter(Domain::tenant_id.eq(id.to_owned()))
+                .order_by("id")
+                .first()
+                .await
+        })
+        .await?
+        .ok_or_else(|| Error::TenantHasNoDomain(id.to_owned()))?;
+        let port = config
+            .tenant_url_port
+            .map(|p| format!(":{p}"))
+            .unwrap_or_default();
+        Ok(format!(
+            "{}://{}{port}{path}",
+            config.tenant_url_scheme, domain.domain
+        ))
+    }
+
     // ---- seeding and iteration
 
     /// Run a seeder against a tenant's database (`SeedDatabase`). `None` runs the configured
@@ -848,6 +876,11 @@ impl Tenants {
             let sql = if config.schema_per_tenant {
                 format!(
                     "DROP SCHEMA IF EXISTS {} CASCADE",
+                    config.quote_name(&database)
+                )
+            } else if config.force_drop_database && config.is_postgres() {
+                format!(
+                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                     config.quote_name(&database)
                 )
             } else {

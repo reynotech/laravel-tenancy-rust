@@ -56,3 +56,13 @@ pub struct PendingTenantPulled(pub Tenant);
 pub struct TenantMaintenanceModeEnabled(pub String);
 #[derive(Clone, Debug)]
 pub struct TenantMaintenanceModeDisabled(pub String);
+
+/// A tenant's storage disk failed its check (`StorageDisk::verify_all`, `tenants:storage:verify`).
+/// Listen to it to alert someone: ReynoHUB's `StorageDiskDown` notification is this event.
+#[derive(Clone, Debug)]
+pub struct StorageDiskFailed {
+    pub tenant_id: String,
+    pub disk_id: i64,
+    pub label: String,
+    pub message: String,
+}

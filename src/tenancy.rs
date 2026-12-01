@@ -24,6 +24,16 @@ impl Tenancy {
         context::get::<String>(CONTEXT_KEY)
     }
 
+    /// A broadcast channel name that belongs to the current tenant (`BroadcastChannelPrefix`):
+    /// `tenant.<id>.<name>` inside a tenant scope, `name` unchanged in the central context.
+    /// Use it on both sides, where you broadcast and where you authorise the channel.
+    pub fn channel(name: &str) -> String {
+        match Self::tenant_id() {
+            Some(tenant) => format!("tenant.{tenant}.{name}"),
+            None => name.to_owned(),
+        }
+    }
+
     pub fn initialized() -> bool {
         Self::tenant_id().is_some()
     }

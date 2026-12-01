@@ -47,8 +47,8 @@ pub use error::Error;
 pub use events::{
     CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
     DatabaseSeeded, DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated,
-    PendingTenantPulled, TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted,
-    TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+    PendingTenantPulled, StorageDiskFailed, TenancyEnded, TenancyInitialized, TenantCreated,
+    TenantDeleted, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
 };
 pub use filesystem::TenantDisk;
 pub use impersonation::{Claim, Impersonation, ImpersonationToken};
@@ -66,7 +66,9 @@ pub use redirect::{redirect_to_domain, url_on_domain};
 pub use resolvers::{
     by_tenant_id as resolve_tenant_id, forget_cached as forget_cached_resolutions, normalize_domain,
 };
-pub use storage_disks::{DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage};
+pub use storage_disks::{
+    DiskCheck, DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage,
+};
 pub use tenancy::Tenancy;
 pub use tenants::{
     DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DatabaseCredentials, MAINTENANCE_KEY, NewTenant,
