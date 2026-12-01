@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (88 entries):** ✅ 23 · 🟡 17 · ⬜ 43 · ⛔ 5
+**Summary (89 entries):** ✅ 24 · 🟡 17 · ⬜ 43 · ⛔ 5
 
-Tests: 52 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, cache, filesystem, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 77 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -35,8 +35,9 @@ Tests: 52 integration tests (isolation, nested scopes, rollback, delete with ope
 | ✅ | CacheTenancyBootstrapper (key namespacing) |  | `TenantCacheStore`: a custom `tenant` cache driver that wraps any configured store (`TenantCacheSettings::new("redis")`) and namespaces keys as `t:<tenant>:<key>` / `c:<key>` from the context. Works in spawned tasks and queued jobs. Integers stay raw so `increment` works. A tenant cannot `flush` the shared store (it would wipe every tenant); central can. 11 tests, 3 backends. Locks are not wrapped yet. |
 | ⬜ | CacheTagsBootstrapper / DatabaseCacheBootstrapper / per-tenant flush | P2 | Tags and prefix-deletion are not in the framework's `Store` trait, so a per-tenant `flush` is impossible on a generic store. Needs an inner store that supports deleting by prefix, or tracking keys per tenant. |
 | ⬜ | Cache locks (`acquire_lock` etc.) per tenant | P2 | The wrapper leaves the `Store` lock methods at their default (unsupported); `rate_limit` and `Lock` on a tenant store will fail until they are namespaced. |
-| 🟡 | FilesystemTenancyBootstrapper | P2 | `TenantDisk` wraps a configured disk and roots every path at `tenants/<id>/` (central uses paths as given). It has to be explicit: `laravel::storage::Disk` is a concrete type with no driver hook, so `storage::disk()` cannot be made tenant-aware. Paths that could leave the tenant directory (`..`, absolute, backslash, NUL) are rejected, destinations of copy/move included. Wrapped: put/get/json/exists/missing/size/delete/copy/move_to/make_directory/directory_exists/delete_directory. Missing: listing (`files`, `directories`), streams, `put_file`, `metadata`, URLs. 9 tests. |
-| ⬜ | RedisTenancyBootstrapper | P3 | Per-tenant key prefix. |
+| 🟡 | FilesystemTenancyBootstrapper | P2 | `TenantDisk` wraps a disk and confines paths to the tenant (`..`, absolute, backslash and NUL are rejected, destinations of copy/move included). It has to be explicit: `laravel::storage::Disk` is a concrete type with no driver hook, so `storage::disk()` cannot be made tenant-aware. `TenantDisk::disk(name)` roots a shared disk at `tenants/<id>/`; `TenantDisk::for_purpose(p)` uses the disk the tenant configured (see below). Wrapped: put/get/json/exists/missing/size/delete/copy/move_to/make_directory/directory_exists/delete_directory. Missing: listing (`files`, `directories`), streams, `put_file`, `metadata`, URLs. |
+| ✅ | Per-tenant disk configuration (ReynoHUB `OrganizationStorageDisk`) |  | Central table `tenant_storage_disks` (driver `managed` | `local` | `s3`, one default per purpose such as `media`/`exports`/`backups`, `path_prefix`, `verified_at`). Settings are encrypted at rest and redacted in `Debug`. No row means the shared disk under `tenants/<id>/`. A new default takes effect at once (model events clear the per-application cache; TTL `storage_cache_ttl` covers other processes) and the old row is kept. Safety: local roots must sit inside `storage_local_roots` (empty = none allowed; `..` and symlink escapes are refused); S3 endpoints and public URLs must be http(s) without credentials and cannot resolve to loopback/private/link-local/CGNAT addresses unless `storage_allow_private_endpoints`; every check runs again when a disk is built, so rows written around the model are still checked. `StorageDisk::verify` writes, reads and deletes a probe. Deleting a tenant removes its rows but never the files on its own disk. 25 tests (17 local, 8 against a real S3 server). |
+| ⬜ | Per-tenant disks: rebinding and health | P3 | A hostname can be re-pointed at a private address after validation (DNS rebinding); the check repeats on every build, which bounds the window to the cache TTL, but the resolved address is not pinned. Also missing: a scheduled health check and a `StorageDiskDown` notification (ReynoHUB has both), and a `tenants:storage:verify` command. |
 | ⬜ | DatabaseSessionBootstrapper | P3 | Sessions in the tenant database. |
 | ⬜ | BroadcastChannelPrefix / BroadcastingConfig | P3 | Depends on the broadcasting module. |
 | 🟡 | LogChannelBootstrapper | P3 | `context::add("tenant_id")` already tags every log line; a per-tenant channel or file is missing. |
@@ -149,7 +150,7 @@ Tests: 52 integration tests (isolation, nested scopes, rollback, delete with ope
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | Test suite on 3 backends (SQLite, MySQL 8.4, PostgreSQL 17) |  | `TENANCY_TEST_DB=mysql|postgres`; Quay `tenancy-mysql` (33081) and `tenancy-postgres` (33082), `docker-compose.yml`. |
+| ✅ | Test suite on 3 backends (SQLite, MySQL 8.4, PostgreSQL 17) + S3 |  | `TENANCY_TEST_DB=mysql|postgres`; Quay `tenancy-mysql` (33081), `tenancy-postgres` (33082) and `tenancy-s3` (33083, an in-memory S3 server plus a sidecar that creates two buckets), all from `docker-compose.yml`. The S3 tests need `--features s3`. |
 | ✅ | git init + LICENSE.md (MIT, crediting archtechx/tenancy) |  | Repository on `main` with the initial commit. The copyright holder is a placeholder (`tenancy-rust contributors`). |
 | ⛔ | CI on GitHub Actions |  | Dropped by project decision: tests run locally against Quay (`tenancy-mysql`, `tenancy-postgres`). |
 | ✅ | Language |  | Everything in the repository (code, comments, messages, docs) is in English. |

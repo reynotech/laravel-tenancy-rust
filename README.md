@@ -9,11 +9,13 @@ cargo test --features sqlite   # the package needs a driver; the app picks it on
 
 quay start tenancy-mysql       # MySQL 8.4 on 127.0.0.1:33081 (docker-compose.yml), managed by Quay
 quay start tenancy-postgres    # PostgreSQL 17 on 127.0.0.1:33082
+quay start tenancy-s3          # S3-compatible server on 127.0.0.1:33083 (buckets tenancy-a, tenancy-b)
 TENANCY_TEST_DB=mysql    cargo test --features sqlite,mysql
 TENANCY_TEST_DB=postgres cargo test --features sqlite,postgres
+cargo test --features sqlite,s3     # includes the per-tenant S3 disk tests
 ```
 
-All three backends run the same 52 tests. On MySQL and PostgreSQL each test gets its own central and tenant databases;
+All three backends run the same tests (77 with the `s3` feature). On MySQL and PostgreSQL each test gets its own central and tenant databases;
 leftovers from earlier runs are dropped when a test binary starts.
 
 ## Port status
