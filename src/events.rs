@@ -18,3 +18,41 @@ pub struct TenantDeleted(pub String);
 /// Dispatched after a seeder ran against a tenant's database.
 #[derive(Clone, Debug)]
 pub struct DatabaseSeeded(pub String);
+
+// The database lifecycle, in the order `Tenants::create` runs it. Each `*ing` event is dispatched
+// before the work and its `*ed` partner after, so a listener of the first can still stop it.
+
+/// Before `CREATE DATABASE`.
+#[derive(Clone, Debug)]
+pub struct CreatingDatabase(pub String);
+/// After the tenant's database exists.
+#[derive(Clone, Debug)]
+pub struct DatabaseCreated(pub String);
+/// Before the tenant migrations run.
+#[derive(Clone, Debug)]
+pub struct MigratingDatabase(pub String);
+/// After the tenant migrations ran. Carries how many ran.
+#[derive(Clone, Debug)]
+pub struct DatabaseMigrated(pub String, pub usize);
+/// Before the tenant's database is dropped.
+#[derive(Clone, Debug)]
+pub struct DeletingDatabase(pub String);
+/// After the tenant's database was dropped.
+#[derive(Clone, Debug)]
+pub struct DatabaseDeleted(pub String);
+/// Before the tenant row is inserted, once its id and data are validated.
+#[derive(Clone, Debug)]
+pub struct CreatingTenant(pub String);
+/// Before a tenant is deleted.
+#[derive(Clone, Debug)]
+pub struct DeletingTenant(pub String);
+/// A tenant was created in the pending pool.
+#[derive(Clone, Debug)]
+pub struct PendingTenantCreated(pub Tenant);
+/// A pending tenant was handed out by `Tenants::pull_pending`.
+#[derive(Clone, Debug)]
+pub struct PendingTenantPulled(pub Tenant);
+#[derive(Clone, Debug)]
+pub struct TenantMaintenanceModeEnabled(pub String);
+#[derive(Clone, Debug)]
+pub struct TenantMaintenanceModeDisabled(pub String);

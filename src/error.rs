@@ -35,6 +35,15 @@ pub enum Error {
     #[error("`{0}` is reserved: it cannot be changed with the generic data setters")]
     #[status(422)]
     ReservedDataKey(String),
+    #[error("the impersonation token is invalid, expired or already used")]
+    #[status(403)]
+    InvalidImpersonationToken,
+    #[error("invalid redirect `{0}`: it must be a path on this site")]
+    #[status(422)]
+    InvalidRedirect(String),
+    #[error("this session belongs to another tenant")]
+    #[status(403)]
+    SessionBelongsToAnotherTenant,
     #[error("tenant `{0}` does not exist")]
     #[status(404)]
     NoSuchTenant(String),

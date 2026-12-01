@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (92 entries):** ✅ 39 · 🟡 19 · ⬜ 29 · ⛔ 5
+**Summary (90 entries):** ✅ 44 · 🟡 17 · ⬜ 23 · ⛔ 6
 
-Tests: 139 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 160 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -22,8 +22,8 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 | ✅ | TenancyServiceProvider |  | `service_provider()` built with spatie-laravel-package-tools (config, migrations, commands, install, boot check). |
 | ✅ | tenancy()->runForMultiple() |  | `Tenants::run_for_each / run_for_ids / run_for_all`: one scope per tenant, sequential, stops at the first error; an unknown id is a typed error raised before anything runs; `run_for_all` skips pending tenants. |
 | ⛔ | Contracts: TenancyBootstrapper / Feature |  | Replaced by design. PHP needs bootstrap()/revert() because tenancy is global state. Here `Tenancy::run` puts the tenant id in the context, so concerns are either wrappers that read `Tenancy::tenant_id()` on every call (cache, filesystem) or listeners for `TenancyInitialized`/`TenancyEnded`. No trait is needed. |
-| ⬜ | Contracts: TenantResolver / UniqueIdentifierGenerator | P2 | Resolvers are plain functions today. |
-| 🟡 | Contracts: Tenant / Domain / SingleDomainTenant | P2 | Concrete `Tenant` and `Domain` models; there is no way to extend them with custom columns. |
+| ✅ | Contracts: TenantResolver |  | `initialize_using(resolver)`: a `fn(&Request) -> Future<Result<tenant id>>` of your own, with the same typed failures and `on_identification_failure` hook as the built-in middleware. Tested. The `UniqueIdentifierGenerator` contract is covered by `IdGenerator` (a custom generator is still missing). |
+| ⛔ | Contracts: Tenant / Domain / SingleDomainTenant |  | By design: a Rust model cannot be extended with columns the way an Eloquent model can. Tenant attributes live in the JSON `data` column; anything relational goes in your own table keyed by the tenant id. |
 
 ## Bootstrappers
 
@@ -34,8 +34,7 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 | ⬜ | PersistentQueueTenancyBootstrapper | P3 | Keep the tenant across jobs of the same worker. |
 | ✅ | CacheTenancyBootstrapper (key namespacing) |  | `TenantCacheStore`: a custom `tenant` cache driver that wraps any configured store (`TenantCacheSettings::new("redis")`) and namespaces keys as `t:<tenant>:<key>` / `c:<key>` from the context. Works in spawned tasks and queued jobs. Integers stay raw so `increment` works. A tenant cannot `flush` the shared store (it would wipe every tenant); central can. 11 tests, 3 backends. Locks are not wrapped yet. |
 | ⬜ | CacheTagsBootstrapper / DatabaseCacheBootstrapper / per-tenant flush | P2 | Tags and prefix-deletion are not in the framework's `Store` trait, so a per-tenant `flush` is impossible on a generic store. Needs an inner store that supports deleting by prefix, or tracking keys per tenant. |
-| ⬜ | Cache locks (`acquire_lock` etc.) per tenant | P2 | The wrapper leaves the `Store` lock methods at their default (unsupported); `rate_limit` and `Lock` on a tenant store will fail until they are namespaced. |
-| 🟡 | FilesystemTenancyBootstrapper | P2 | `TenantDisk` wraps a disk and confines paths to the tenant (`..`, absolute, backslash and NUL are rejected, destinations of copy/move included). It has to be explicit: `laravel::storage::Disk` is a concrete type with no driver hook, so `storage::disk()` cannot be made tenant-aware. `TenantDisk::disk(name)` roots a shared disk at `tenants/<id>/`; `TenantDisk::for_purpose(p)` uses the disk the tenant configured (see below). Wrapped: put/get/json/exists/missing/size/delete/copy/move_to/make_directory/directory_exists/delete_directory. Missing: listing (`files`, `directories`), streams, `put_file`, `metadata`, URLs. |
+| ⬜ | Cache locks (`acquire_lock` etc.) per tenant | P3 | The wrapper leaves the `Store` lock methods unsupported. A lock needs an atomic compare-and-release, and `Repository` does not expose it (its `Lock::new` is private); building one from `add` + `get` + `forget` would race. `rate_limit` and `Lock` on a tenant store fail until the framework exposes the primitive. |
 | ✅ | Per-tenant disk configuration (ReynoHUB `OrganizationStorageDisk`) |  | Central table `tenant_storage_disks` (driver `managed` | `local` | `s3`, one default per purpose such as `media`/`exports`/`backups`, `path_prefix`, `verified_at`). Settings are encrypted at rest and redacted in `Debug`. No row means the shared disk under `tenants/<id>/`. A new default takes effect at once (model events clear the per-application cache; TTL `storage_cache_ttl` covers other processes) and the old row is kept. Safety: local roots must sit inside `storage_local_roots` (empty = none allowed; `..` and symlink escapes are refused); S3 endpoints and public URLs must be http(s) without credentials and cannot resolve to loopback/private/link-local/CGNAT addresses unless `storage_allow_private_endpoints`; every check runs again when a disk is built, so rows written around the model are still checked. `StorageDisk::verify` writes, reads and deletes a probe. Deleting a tenant removes its rows but never the files on its own disk. 25 tests (17 local, 8 against a real S3 server). |
 | ⬜ | Per-tenant disks: rebinding and health | P3 | A hostname can be re-pointed at a private address after validation (DNS rebinding); the check repeats on every build, which bounds the window to the cache TTL, but the resolved address is not pinned. Also missing: a scheduled health check and a `StorageDiskDown` notification (ReynoHUB has both), and a `tenants:storage:verify` command. |
 | ⬜ | DatabaseSessionBootstrapper | P3 | Sessions in the tenant database. |
@@ -57,12 +56,11 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 | ⬜ | Deleting while other workers hold sessions | P2 | `delete` only closes this process's pool. Sessions from other processes can block the `DROP` on PostgreSQL; consider `DROP DATABASE ... WITH (FORCE)` (PG 13+) behind an option. |
 | ⬜ | Per-tenant database user / schema-per-tenant managers | P3 |  |
 | 🟡 | DatabaseConfig (per-tenant db name/user/password) | P3 | Per-tenant database **name** is done (`NewTenant::database_name`, `tenancy_db_name`): validated (plain identifier, 1 to 63 chars, cannot start with the generated prefix, unique among tenants), used for create, migrate, connect and drop, re-read after a restart. Per-tenant URL, host, user and password are deliberately not supported yet: an arbitrary URL in tenant data would let whoever edits it aim the server at any host or file. |
-| ⬜ | TenantScope / ParentModelScope / BelongsToTenant (single-database) | P2 | The tenancy mode that is missing. Depends on whether `#[model]` supports global scopes. |
+| ⬜ | TenantScope / ParentModelScope / BelongsToTenant (single-database) | P3 | **Blocked by the framework.** `#[model]` only has explicit local scopes (`Post::query().scope(f)`), not global ones, so rows cannot be filtered by tenant automatically; an opt-in filter would invite a forgotten `.scope()` that leaks another tenant's rows. Needs global model scopes upstream. Postgres RLS is blocked too: no per-checkout connection hook to run `SET app.tenant_id`. |
 | 🟡 | Concerns: CentralConnection / TenantConnection | P3 | `#[model(connection = "central")]` exists; an equivalent for tenant models is missing. |
 | ✅ | Concerns: HasDataColumn |  | `tenants.data` is a nullable JSON object. `Tenant::get::<T>(key)`, `Tenants::get/set/forget`, and `NewTenant::with(key, value)` at creation. `set` is a read-modify-write (last writer wins). `tenancy_db_name` and `maintenance_mode` are reserved: they have dedicated methods because changing them would repoint or stop a tenant. Struct fields are not auto-mapped to data keys the way PHP virtual attributes are. |
-| ⬜ | Concerns: HasDomains / HasDatabase / HasInternalKeys | P3 | `HasDomains`: no `tenant.domains()` relation helper yet. |
-| ✅ | Concerns: GeneratesIds + UniqueIdentifierGenerators |  | `IdGenerator` (`TenancyConfig::id_generator`): `Uuid`, `Uuid7`, `Ulid`, `Hex(n)`, `Random(n)`, `Int`; `Tenants::create_generated`, retried on a collision. Every output is safe in a database name. A custom generator (the PHP `UniqueIdentifierGenerator` contract) is missing. |
-| ✅ | Concerns: ConvertsDomainsToLowercase |  | `creating`/`updating` model hooks on `Domain` + `normalize_domain` (lowercase, trim, no trailing dot); the request host and `central_domains` are normalized too. Bulk `insert`/updates skip hooks (documented). 9 tests. |
+| ✅ | Concerns: HasDomains |  | `Tenants::domains(id)`, `add_domain(id, domain)` (normalised, typed `DomainOccupied`) and `remove_domain(domain)` (clears cached resolutions). Tested. |
+| ⬜ | Concerns: HasDatabase / HasInternalKeys | P3 | Per-tenant database user and password helpers; internal-key handling. |
 | ✅ | Concerns: EnsuresDomainIsNotOccupied |  | The `Domain` `creating`/`updating` hooks raise the typed `Error::DomainOccupied` (409), also for a rename onto another tenant's domain, and `create` rolls back. Tested. |
 | ✅ | Domain uniqueness |  | Unique index + normalization: `ACME.test` and `acme.test` are the same domain. Tested on the 3 backends. |
 | ✅ | Concerns: HasPending / pending tenants (+ Create/ClearPendingTenants commands) |  | `NewTenant::pending`, `Tenants::create_pending/pull_pending/pending_count/clear_pending`, commands `tenants:pending:create` and `tenants:pending:clear`. Pulling is one conditional `UPDATE`, so concurrent callers never share a tenant (6 callers, 3 tenants, tested); a pull that cannot attach its domains returns the tenant to the pool. Pending tenants are not served by identification (`TenantIsPending`, 404). |
@@ -89,7 +87,7 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 | ✅ | InitializeTenancyByPath |  | `initialize_by_path`. Tested, including a renamed parameter and a route without it (500, not 404). |
 | ✅ | InitializeTenancyByRequestData / ByOriginHeader |  | `initialize_by_request_data` and `initialize_by_origin_header` (the `Origin` host is resolved as a domain or subdomain). Tested. |
 | ✅ | IdentificationMiddleware (customizable onFail) |  | `TenancyConfig::on_identification_failure`: a `fn(&Request, Error) -> Result<Response>`. Only identification failures reach it; misconfiguration and database errors still fail normally. Tested. |
-| ⬜ | ScopeSessions | P3 |  |
+| ✅ | ScopeSessions |  | `scope_sessions` stamps a session with the first tenant that uses it and answers 403 on any other (`SessionBelongsToAnotherTenant`). Central context and routes without a session pass through. Attach it inside an identification middleware on `web` routes. Tested. |
 | ⬜ | Enums Context / RouteMode, DealsWithRouteContexts, CloneRoutesAsTenant | P3 |  |
 
 ## Jobs
@@ -122,8 +120,8 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| ⬜ | UserImpersonation | P3 |  |
-| ⬜ | CrossDomainRedirect | P3 |  |
+| ✅ | UserImpersonation |  | `Impersonation::create_token / consume / purge_expired` and `tenants:impersonation:purge`. Tokens are random (40 chars), stored only as a SHA-256 hash, bound to one tenant, valid for `impersonation_ttl` (60 s) and redeemable exactly once even under concurrent requests (one conditional delete). A wrong tenant or an unknown token is the same 403. Redirect targets must be local paths. The login itself stays in your handler (`auth.login(&user)`), because only the app knows its user model; the module docs show the handler. Tested, including over HTTP. |
+| ✅ | CrossDomainRedirect |  | `redirect_to_domain(&request, domain, path)` / `url_on_domain`: keeps scheme and port, and only targets a central domain or a registered tenant domain with a local path, so it is not an open redirect. Tested. |
 | ⬜ | ViteBundler / TenantAssetController | P3 | `laravel-vite-rust` exists. |
 | ⬜ | DisallowSqliteAttach | P2 | **Blocked by the framework.** PHP uses SQLite's authorizer (denies `SQLITE_ATTACH`). Here: sqlx has no authorizer API, the framework pool uses `after_connect` internally but does not expose it, and `ConnectionConfig::initialize(sql)` is not enough (no PRAGMA blocks `ATTACH`). Ask upstream for a connection hook. Current mitigation, tested: ids restricted to `[A-Za-z0-9_-]` (no path traversal) and `query!` requires literal SQL; dynamic SQL needs `AssertSqlSafe`. |
 | ⛔ | TelescopeTags |  | Laravel Rust has no Telescope. |
@@ -139,7 +137,7 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 | | PHP | Prio | Notes |
 |---|---|---|---|
 | ✅ | TenancyInitialized / TenancyEnded / TenantCreated / TenantDeleted |  | Dispatched by `Tenancy::run`/`run_for` and `Tenants::*`. The tenancy events carry the tenant id (the scope can start from an id alone). |
-| ⬜ | The rest (~40): Bootstrapping/Bootstrapped, Creating*/Saved*/Updating* for Tenant and Domain, Database*, Pending*, Maintenance*, Storage* | P2 | The Domain events and the `*ing` ones are the most used for hooks. |
+| ✅ | Lifecycle events |  | `CreatingTenant`, `TenantCreated`, `CreatingDatabase`, `DatabaseCreated`, `MigratingDatabase`, `DatabaseMigrated(id, ran)`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`, `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`, `TenantMaintenanceModeEnabled/Disabled`, `TenancyInitialized/Ended`. Dispatched in order; a listener that fails stops the step and `create` rolls back (tested). `Domain*`, `Saved*` and `Updated*` events are the framework's own `Created<M>`, `Updated<M>` and `Deleted<M>` on `Tenant` and `Domain`; `RollingBackDatabase`/`DatabaseRolledBack` wait for `tenants:rollback`. |
 | ✅ | Listeners (BootstrapTenancy, RevertToCentralContext, UseTenantConnection...) |  | Not needed: the scope does that work. |
 
 ## Errors
@@ -157,7 +155,7 @@ Tests: 139 integration tests (isolation, nested scopes, rollback, delete with op
 | ⛔ | CI on GitHub Actions |  | Dropped by project decision: tests run locally against Quay (`tenancy-mysql`, `tenancy-postgres`). |
 | 🟡 | Framework docs `main` are ahead of laravel-rust 0.1.0 | P3 | Examples that do not compile on 0.1.0: `laravel::exceptions::Status` is `laravel::errors::Status`, `request.query(name)` does not exist (only the typed `query::<T>()`). Always check the registry source of the pinned version, not just the docs. |
 | ✅ | Language |  | Everything in the repository (code, comments, messages, docs) is in English. |
-| ⬜ | Doctest in lib.rs (currently `ignore`) | P2 |  |
+| ✅ | Doctest in lib.rs |  | Compiles (`no_run`). The examples in `cache` and `impersonation` stay illustrative because they need an application's user model. |
 | 🟡 | Re-export `Migrator` in laravel-rust | P2 | We depend on the internal crate `laravel-rust-database =0.1.0` today. Ask upstream for the re-export. |
 | 🟡 | Pin `laravel-rust =0.1.0` (required by spatie-laravel-package-tools 0.1.1) | P3 | The framework is already at 0.1.3. |
 | 🟡 | Debug test stack (`RUST_MIN_STACK`) | P3 | With the PostgreSQL driver, laravel-rust's debug futures overflow the 2 MiB test thread. `.cargo/config.toml` sets 8 MiB; users of the package may hit the same in their own tests. |

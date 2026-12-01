@@ -3,7 +3,11 @@
 
 use crate::Error;
 use crate::config::{CENTRAL_CONNECTION, TenancyConfig};
-use crate::events::{TenantCreated, TenantDeleted};
+use crate::events::{
+    CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
+    DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated, PendingTenantPulled,
+    TenantCreated, TenantDeleted, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+};
 use crate::models::{Domain, Tenant};
 use crate::tenancy::Tenancy;
 use laravel::db::Json;
@@ -214,6 +218,9 @@ impl Tenants {
             return Err(error);
         }
 
+        if new.pending {
+            laravel::event::dispatch(PendingTenantCreated(tenant.clone())).await?;
+        }
         laravel::event::dispatch(TenantCreated(tenant.clone())).await?;
         Ok(tenant)
     }
@@ -233,6 +240,7 @@ impl Tenants {
         if exists {
             return Err(Error::TenantExists(id.to_owned()).into());
         }
+        laravel::event::dispatch(CreatingTenant(id.to_owned())).await?;
         let data = (!new.data.is_empty()).then(|| Json(Value::Object(new.data.clone())));
         let pending_since = new.pending.then(Timestamp::now);
         Tenancy::central(async {
@@ -244,6 +252,56 @@ impl Tenants {
             .await
         })
         .await
+    }
+
+    // ---- domains
+
+    /// The domains of a tenant, ordered by name.
+    pub async fn domains(id: &str) -> laravel::Result<Vec<Domain>> {
+        let mut domains = Tenancy::central(async {
+            Domain::query()
+                .filter(Domain::tenant_id.eq(id.to_owned()))
+                .get()
+                .await
+        })
+        .await?;
+        domains.sort_by(|a, b| a.domain.cmp(&b.domain));
+        Ok(domains)
+    }
+
+    /// Attach a domain to an existing tenant (`createDomain`). The name is normalised, and a name
+    /// another tenant (or this one) already has is a `DomainOccupied` conflict.
+    pub async fn add_domain(id: &str, domain: &str) -> laravel::Result<Domain> {
+        if Self::find(id).await?.is_none() {
+            return Err(Error::NoSuchTenant(id.to_owned()).into());
+        }
+        Tenancy::central(async {
+            create!(Domain {
+                domain: domain.to_owned(),
+                tenant_id: id.to_owned()
+            })
+            .await
+        })
+        .await
+    }
+
+    /// Remove a domain. Returns whether it existed. Cached resolutions are dropped at once.
+    pub async fn remove_domain(domain: &str) -> laravel::Result<bool> {
+        let name = crate::resolvers::normalize_domain(domain)?;
+        let found = Tenancy::central(async {
+            Domain::query()
+                .filter(Domain::domain.eq(name))
+                .first()
+                .await
+        })
+        .await?;
+        match found {
+            Some(row) => {
+                Tenancy::central(async { row.delete().await }).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     // ---- seeding and iteration
@@ -393,7 +451,8 @@ impl Tenants {
         Self::edit_data(id, |data| {
             data.insert(MAINTENANCE_KEY.to_owned(), mode);
         })
-        .await
+        .await?;
+        laravel::event::dispatch(TenantMaintenanceModeEnabled(id.to_owned())).await
     }
 
     /// Take a tenant out of maintenance mode (`tenants:up`).
@@ -401,7 +460,8 @@ impl Tenants {
         Self::edit_data(id, |data| {
             data.remove(MAINTENANCE_KEY);
         })
-        .await
+        .await?;
+        laravel::event::dispatch(TenantMaintenanceModeDisabled(id.to_owned())).await
     }
 
     // ---- pending pool
@@ -476,7 +536,11 @@ impl Tenants {
                 .await;
                 return Err(error);
             }
-            return Self::find(&id).await;
+            let tenant = Self::find(&id).await?;
+            if let Some(tenant) = &tenant {
+                laravel::event::dispatch(PendingTenantPulled(tenant.clone())).await?;
+            }
+            return Ok(tenant);
         }
         Ok(None)
     }
@@ -512,6 +576,7 @@ impl Tenants {
         assert_safe(id)?;
         let config = laravel::config::config().section::<TenancyConfig>().clone();
 
+        laravel::event::dispatch(DeletingTenant(id.to_owned())).await?;
         Tenancy::forget_connection(&config, id);
         Self::delete_storage(&config, id).await?;
         crate::storage_disks::TenantStorage::delete_rows(id).await?;
@@ -551,21 +616,22 @@ impl Tenants {
     /// `CREATE DATABASE`. SQLite creates its file on first connect, so there is nothing to do.
     pub async fn create_database(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
         assert_safe(id)?;
-        if config.is_sqlite() {
-            return Ok(());
+        laravel::event::dispatch(CreatingDatabase(id.to_owned())).await?;
+        if !config.is_sqlite() {
+            let database = Tenancy::database_name(config, id).await?;
+            let sql = format!("CREATE DATABASE {}", config.quote_name(&database));
+            db::connection(CENTRAL_CONNECTION)?
+                .query(AssertSqlSafe(sql))
+                .unprepared()
+                .await?;
         }
-        let database = Tenancy::database_name(config, id).await?;
-        let sql = format!("CREATE DATABASE {}", config.quote_name(&database));
-        db::connection(CENTRAL_CONNECTION)?
-            .query(AssertSqlSafe(sql))
-            .unprepared()
-            .await?;
-        Ok(())
+        laravel::event::dispatch(DatabaseCreated(id.to_owned())).await
     }
 
     /// `DROP DATABASE IF EXISTS`, or delete the SQLite file.
     pub async fn drop_database(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
         assert_safe(id)?;
+        laravel::event::dispatch(DeletingDatabase(id.to_owned())).await?;
         let database = Tenancy::database_name(config, id).await?;
         if config.is_sqlite() {
             if let Some(path) = config.sqlite_path_of(&database) {
@@ -576,14 +642,14 @@ impl Tenants {
                     _ => {}
                 }
             }
-            return Ok(());
+        } else {
+            let sql = format!("DROP DATABASE IF EXISTS {}", config.quote_name(&database));
+            db::connection(CENTRAL_CONNECTION)?
+                .query(AssertSqlSafe(sql))
+                .unprepared()
+                .await?;
         }
-        let sql = format!("DROP DATABASE IF EXISTS {}", config.quote_name(&database));
-        db::connection(CENTRAL_CONNECTION)?
-            .query(AssertSqlSafe(sql))
-            .unprepared()
-            .await?;
-        Ok(())
+        laravel::event::dispatch(DatabaseDeleted(id.to_owned())).await
     }
 
     /// Run `config.tenant_migrations` on one tenant. Returns how many ran.
@@ -592,12 +658,15 @@ impl Tenants {
         id: &str,
         starting: impl FnMut(&str),
     ) -> laravel::Result<usize> {
+        laravel::event::dispatch(MigratingDatabase(id.to_owned())).await?;
         let name = Tenancy::ensure_connection(config, id).await?;
         let migrator = Migrator {
             connection: db::connection(&name)?,
             migrations: &config.tenant_migrations,
         };
-        migrator.migrate(starting).await
+        let ran = migrator.migrate(starting).await?;
+        laravel::event::dispatch(DatabaseMigrated(id.to_owned(), ran)).await?;
+        Ok(ran)
     }
 
     pub async fn all() -> laravel::Result<Vec<Tenant>> {

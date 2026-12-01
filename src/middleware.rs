@@ -172,3 +172,43 @@ pub async fn check_tenant_for_maintenance_mode(
     }
     Ok(next.run(request).await)
 }
+
+/// The session key that records which tenant a session belongs to.
+pub const SESSION_KEY: &str = "tenancy_tenant_id";
+
+/// `ScopeSessions`: tie a session to the first tenant that uses it, and refuse it (403) on any
+/// other. Without this, a session cookie that reaches another tenant (for example through a
+/// cookie domain shared across subdomains) would be accepted there. Attach it inside an
+/// identification middleware, on routes in the `web` group; routes without a session, and the
+/// central context, pass through.
+#[middleware]
+pub async fn scope_sessions(request: Request, next: Next) -> laravel::Result<Response> {
+    if let (Some(tenant), Ok(session)) = (Tenancy::tenant_id(), request.session()) {
+        match session.get::<String>(SESSION_KEY) {
+            None => session.put(SESSION_KEY, &tenant),
+            Some(owner) if owner == tenant => {}
+            Some(_) => return Err(Error::SessionBelongsToAnotherTenant.into()),
+        }
+    }
+    Ok(next.run(request).await)
+}
+
+/// A function that finds the tenant id of a request (`TenantResolver` in PHP). Return a typed
+/// identification error (`Error::TenantNotFound(..)`, `Error::MissingTenantIdentifier`) when the
+/// request names no tenant, and `resolvers::by_tenant_id` to check that the id exists.
+pub type TenantResolver = for<'a> fn(
+    &'a Request,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = laravel::Result<String>> + Send + 'a>,
+>;
+
+/// Identify the tenant with your own resolver: `route.middleware(initialize_using(by_api_key))`.
+#[middleware]
+pub async fn initialize_using(
+    request: Request,
+    next: Next,
+    resolver: TenantResolver,
+) -> laravel::Result<Response> {
+    let resolved = resolver(&request).await;
+    identify(request, next, resolved).await
+}

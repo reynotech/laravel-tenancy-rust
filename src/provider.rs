@@ -23,6 +23,7 @@ pub fn service_provider() -> impl ServiceProvider {
         .command::<commands::TenantsPendingCreate>()
         .command::<commands::TenantsPendingClear>()
         .command::<commands::TenantsDown>()
+        .command::<commands::TenantsImpersonationPurge>()
         .command::<commands::TenantsUp>()
         .install_command::<Install>()
         .boot(|_app| async move {

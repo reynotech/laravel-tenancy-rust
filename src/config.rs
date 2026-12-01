@@ -103,6 +103,8 @@ pub struct TenancyConfig {
     pub tenant_seeder: Option<String>,
     /// Seed a tenant's database right after it is created and migrated.
     pub seed_on_create: bool,
+    /// How long an impersonation token can be used after it was made.
+    pub impersonation_ttl: std::time::Duration,
     /// How ids are generated for tenants created without one.
     pub id_generator: IdGenerator,
     /// Prefix of the runtime connection registered for each tenant.
@@ -121,6 +123,7 @@ impl Default for TenancyConfig {
             tenant_url_template: String::new(),
             storage_disk: None,
             id_generator: IdGenerator::None,
+            impersonation_ttl: std::time::Duration::from_secs(60),
             tenant_seeder: None,
             seed_on_create: false,
             resolver_cache_store: None,
@@ -157,6 +160,7 @@ impl TenancyConfig {
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
             id_generator: defaults.id_generator,
+            impersonation_ttl: defaults.impersonation_ttl,
             tenant_seeder: env.get("TENANCY_SEEDER"),
             seed_on_create: env.get("TENANCY_SEED_ON_CREATE").unwrap_or(false),
             resolver_cache_store: env.get("TENANCY_RESOLVER_CACHE_STORE"),

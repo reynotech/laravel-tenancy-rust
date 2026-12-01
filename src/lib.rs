@@ -1,15 +1,20 @@
 //! Automatic multi-tenancy for Laravel Rust: a port of `archtechx/tenancy`, built with
 //! `spatie-laravel-package-tools`.
 //!
-//! ```ignore
-//! Application::configure()
-//!     .with_providers(|p| { p.add(tenancy::service_provider()); })
+//! ```no_run
+//! use laravel::Application;
+//!
+//! let app = Application::configure()
+//!     .with_providers(|providers| {
+//!         providers.add(tenancy::service_provider());
+//!     })
 //!     .with_config(|config, _| {
 //!         let tenancy = config.section_mut::<tenancy::TenancyConfig>();
 //!         tenancy.central_domains = vec!["example.com".into()];
 //!         tenancy.tenant_url_template = "postgres://app@127.0.0.1/{database}".into();
-//!         tenancy.tenant_migrations = laravel::db::migrations!("database/migrations/tenant");
+//!         tenancy.tenant_migrations = laravel::db::migrations!("tests/tenant_migrations");
 //!     })
+//!     .create();
 //! ```
 
 mod cache;
@@ -18,11 +23,13 @@ mod config;
 mod error;
 mod events;
 mod filesystem;
+mod impersonation;
 mod install;
 mod middleware;
 mod models;
 mod provider;
 mod queue;
+mod redirect;
 mod resolvers;
 mod resolvers_cache;
 mod storage_disks;
@@ -31,24 +38,34 @@ mod tenants;
 
 pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{
-    TenantsCreate, TenantsDown, TenantsList, TenantsMigrate, TenantsMigrateFresh, TenantsOption,
-    TenantsPendingClear, TenantsPendingCreate, TenantsSeed, TenantsUp,
+    TenantsCreate, TenantsDown, TenantsImpersonationPurge, TenantsList, TenantsMigrate,
+    TenantsMigrateFresh, TenantsOption, TenantsPendingClear, TenantsPendingCreate, TenantsSeed,
+    TenantsUp,
 };
 pub use config::{CENTRAL_CONNECTION, IdGenerator, OnIdentificationFailure, TenancyConfig};
 pub use error::Error;
-pub use events::{DatabaseSeeded, TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted};
+pub use events::{
+    CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
+    DatabaseSeeded, DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated,
+    PendingTenantPulled, TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted,
+    TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+};
 pub use filesystem::TenantDisk;
+pub use impersonation::{Claim, Impersonation, ImpersonationToken};
 pub use laravel::Result;
 pub use middleware::{
-    check_tenant_for_maintenance_mode, initialize_by_domain, initialize_by_domain_or_subdomain,
-    initialize_by_origin_header, initialize_by_path, initialize_by_request_data,
-    initialize_by_subdomain, prevent_access_from_central_domains,
-    prevent_access_from_tenant_domains,
+    SESSION_KEY, TenantResolver, check_tenant_for_maintenance_mode, initialize_by_domain,
+    initialize_by_domain_or_subdomain, initialize_by_origin_header, initialize_by_path,
+    initialize_by_request_data, initialize_by_subdomain, initialize_using,
+    prevent_access_from_central_domains, prevent_access_from_tenant_domains, scope_sessions,
 };
 pub use models::{Domain, Tenant};
 pub use provider::service_provider;
 pub use queue::tenant_scoped;
-pub use resolvers::{forget_cached as forget_cached_resolutions, normalize_domain};
+pub use redirect::{redirect_to_domain, url_on_domain};
+pub use resolvers::{
+    by_tenant_id as resolve_tenant_id, forget_cached as forget_cached_resolutions, normalize_domain,
+};
 pub use storage_disks::{DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage};
 pub use tenancy::Tenancy;
 pub use tenants::{DATABASE_NAME_KEY, MAINTENANCE_KEY, NewTenant, Tenants};

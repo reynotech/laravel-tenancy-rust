@@ -245,3 +245,18 @@ impl Command for TenantsUp {
         Ok(0)
     }
 }
+
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "tenants:impersonation:purge",
+    about = "Delete expired impersonation tokens"
+)]
+pub struct TenantsImpersonationPurge;
+
+impl Command for TenantsImpersonationPurge {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        let deleted = crate::Impersonation::purge_expired().await?;
+        console.info(format!("{deleted} expired token(s) deleted."));
+        Ok(0)
+    }
+}
