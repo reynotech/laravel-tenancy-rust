@@ -81,7 +81,7 @@ async fn keys_are_namespaced_in_the_underlying_store(app: Application) {
     // configured prefix once more. Reading through the `memory` repository supplies that last one.
     let prefix = laravel::config::config().section::<Cache>().prefix.clone();
     let memory = cache::store("memory").unwrap();
-    let tenant_key = format!("t:acme:{prefix}k");
+    let tenant_key = format!("t:acme:0:{prefix}k");
     let central_key = format!("c:{prefix}k");
     assert!(
         memory
@@ -197,29 +197,67 @@ async fn forgetting_a_key_only_affects_the_current_tenant(app: Application) {
 }
 
 #[laravel::test(app = create)]
-async fn a_tenant_cannot_flush_the_shared_store(app: Application) {
+async fn a_tenant_flush_forgets_only_that_tenants_keys(app: Application) {
     common::prepare(&app).await;
     let acme = Tenants::create("acme", &[]).await.unwrap();
     let beta = Tenants::create("beta", &[]).await.unwrap();
+    Tenancy::run(&acme, put("k", "a")).await.unwrap();
+    Tenancy::run(&acme, put("other", "a2")).await.unwrap();
     Tenancy::run(&beta, put("k", "b")).await.unwrap();
+    put("k", "central").await;
 
-    let error = Tenancy::run(&acme, async {
-        cache::store("tenant").unwrap().flush().await.unwrap_err()
+    Tenancy::run(&acme, async {
+        cache::store("tenant").unwrap().flush().await.unwrap()
     })
     .await
     .unwrap();
 
-    assert!(
-        error
-            .to_string()
-            .contains("cannot flush the shared cache from tenant `acme`"),
-        "{error}"
-    );
+    assert_eq!(Tenancy::run(&acme, get("k")).await.unwrap(), None);
+    assert_eq!(Tenancy::run(&acme, get("other")).await.unwrap(), None);
     assert_eq!(
         Tenancy::run(&beta, get("k")).await.unwrap().as_deref(),
         Some("b"),
-        "beta's data survived"
+        "beta kept its data"
     );
+    assert_eq!(
+        get("k").await.as_deref(),
+        Some("central"),
+        "central kept its data"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_tenant_can_use_its_cache_again_after_flushing_it(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let store = || async { cache::store("tenant").unwrap() };
+
+    Tenancy::run(&acme, async {
+        let store = store().await;
+        assert!(store.add("once", "1", TTL).await.unwrap());
+        assert_eq!(store.increment_or_add("hits", 5, TTL).await.unwrap(), 5);
+
+        store.flush().await.unwrap();
+
+        assert!(
+            store.add("once", "2", TTL).await.unwrap(),
+            "the key is free again"
+        );
+        assert_eq!(
+            store.increment_or_add("hits", 1, TTL).await.unwrap(),
+            1,
+            "the counter starts over"
+        );
+        store.flush().await.unwrap();
+        store.flush().await.unwrap();
+        store.put("fresh", "x", TTL).await.unwrap();
+        assert_eq!(
+            store.get::<String>("fresh").await.unwrap().as_deref(),
+            Some("x")
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[laravel::test(app = create)]

@@ -68,4 +68,7 @@ pub use resolvers::{
 };
 pub use storage_disks::{DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage};
 pub use tenancy::Tenancy;
-pub use tenants::{DATABASE_NAME_KEY, MAINTENANCE_KEY, NewTenant, Tenants};
+pub use tenants::{
+    DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DatabaseCredentials, MAINTENANCE_KEY, NewTenant,
+    Tenants,
+};

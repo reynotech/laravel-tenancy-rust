@@ -107,6 +107,21 @@ pub struct TenancyConfig {
     pub impersonation_ttl: std::time::Duration,
     /// How ids are generated for tenants created without one.
     pub id_generator: IdGenerator,
+    /// Give every tenant its own database role (MySQL and PostgreSQL), with rights on its database
+    /// alone (`PermissionControlledMySQLDatabaseManager` in PHP). The package generates the user
+    /// and password, stores them encrypted in the tenant's data, and fills `{user}` and
+    /// `{password}` in `tenant_url_template`. A tenant that is breached then cannot read another
+    /// tenant's database, create databases or create roles. Not available with SQLite or
+    /// `schema_per_tenant`.
+    pub database_users: bool,
+    /// PostgreSQL only: keep every tenant in a schema of one database instead of a database each
+    /// (`PostgreSQLSchemaManager` in PHP). `tenant_url_template` is then the URL of that shared
+    /// database. The connection's `search_path` is the tenant's schema alone, so a table that only
+    /// exists in `public` (the central tables) is not reachable from a tenant by accident.
+    pub schema_per_tenant: bool,
+    /// Schemas added to a tenant's `search_path` after its own, such as the one that holds
+    /// extensions. Anything listed here is readable from every tenant.
+    pub schema_extra_search_path: Vec<String>,
     /// Prefix of the runtime connection registered for each tenant.
     pub connection_prefix: String,
     /// Migrations that run once per tenant database (the PHP `database/migrations/tenant`).
@@ -123,6 +138,9 @@ impl Default for TenancyConfig {
             tenant_url_template: String::new(),
             storage_disk: None,
             id_generator: IdGenerator::None,
+            database_users: false,
+            schema_per_tenant: false,
+            schema_extra_search_path: Vec::new(),
             impersonation_ttl: std::time::Duration::from_secs(60),
             tenant_seeder: None,
             seed_on_create: false,
@@ -160,6 +178,9 @@ impl TenancyConfig {
                 .unwrap_or(defaults.tenant_url_template),
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
             id_generator: defaults.id_generator,
+            database_users: env.get("TENANCY_DATABASE_USERS").unwrap_or(false),
+            schema_per_tenant: env.get("TENANCY_SCHEMA_PER_TENANT").unwrap_or(false),
+            schema_extra_search_path: defaults.schema_extra_search_path,
             impersonation_ttl: defaults.impersonation_ttl,
             tenant_seeder: env.get("TENANCY_SEEDER"),
             seed_on_create: env.get("TENANCY_SEED_ON_CREATE").unwrap_or(false),
@@ -206,6 +227,13 @@ impl TenancyConfig {
         self.url_for_database(&self.database_name(tenant_id))
     }
 
+    /// The connection URL of a database for a given role (`database_users`).
+    pub fn url_for_database_as(&self, database: &str, user: &str, password: &str) -> String {
+        self.url_for_database(database)
+            .replace("{user}", user)
+            .replace("{password}", password)
+    }
+
     /// The connection URL of a database on the tenants' server.
     pub fn url_for_database(&self, database: &str) -> String {
         self.tenant_url_template.replace("{database}", database)
@@ -224,6 +252,26 @@ impl TenancyConfig {
             .or_else(|| url.strip_prefix("sqlite:"))?;
         let path = rest.split('?').next()?;
         (!path.is_empty() && !path.contains(":memory:")).then(|| path.into())
+    }
+
+    pub fn is_mysql(&self) -> bool {
+        self.tenant_url_template.starts_with("mysql")
+            || self.tenant_url_template.starts_with("mariadb")
+    }
+
+    pub fn is_postgres(&self) -> bool {
+        self.tenant_url_template.starts_with("postgres")
+    }
+
+    /// The `SET search_path` a tenant's connection runs when it opens, in schema mode.
+    pub fn search_path_sql(&self, schema: &str) -> String {
+        let mut path = vec![self.quote_name(schema)];
+        path.extend(
+            self.schema_extra_search_path
+                .iter()
+                .map(|s| self.quote_name(s)),
+        );
+        format!("SET search_path TO {}", path.join(", "))
     }
 
     pub fn is_sqlite(&self) -> bool {

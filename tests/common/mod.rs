@@ -75,6 +75,11 @@ impl Backend {
     }
 }
 
+/// URL of the central database of the application whose generated prefix is `prefix`.
+pub fn central_url(prefix: &str) -> String {
+    backend().url_for(&central_database(prefix))
+}
+
 fn central_database(prefix: &str) -> String {
     format!("c{prefix}")
 }
@@ -268,6 +273,19 @@ pub async fn database_named_exists(name: &str) -> bool {
         }
         _ => format!("SELECT COUNT(*) FROM pg_database WHERE datname = '{name}'"),
     };
+    let count = laravel::db::connection(CENTRAL_CONNECTION)
+        .unwrap()
+        .query(laravel::db::sqlx::AssertSqlSafe(sql))
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    count.unwrap_or(0) > 0
+}
+
+/// Whether a schema called `name` exists in the central database (PostgreSQL).
+pub async fn schema_exists(name: &str) -> bool {
+    let sql =
+        format!("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{name}'");
     let count = laravel::db::connection(CENTRAL_CONNECTION)
         .unwrap()
         .query(laravel::db::sqlx::AssertSqlSafe(sql))

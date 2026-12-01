@@ -23,6 +23,71 @@ pub const DATABASE_NAME_KEY: &str = "tenancy_db_name";
 /// Key of the `data` entry that marks a tenant as down for maintenance.
 pub const MAINTENANCE_KEY: &str = "maintenance_mode";
 
+/// Key of the `data` entry that holds a tenant's database role, encrypted.
+pub const DATABASE_CREDENTIALS_KEY: &str = "tenancy_db_credentials";
+
+/// The database role generated for a tenant (`database_users`). `Debug` hides the password.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DatabaseCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for DatabaseCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "DatabaseCredentials {{ username: {:?}, password: *** }}",
+            self.username
+        )
+    }
+}
+
+impl DatabaseCredentials {
+    /// A new role name and password. Both are lowercase letters and digits, so they are safe to
+    /// put in SQL and in a URL without escaping.
+    pub(crate) fn generate() -> Self {
+        Self {
+            username: format!("t{}", laravel::str::random(16).to_ascii_lowercase()),
+            password: laravel::str::random(40),
+        }
+    }
+
+    pub(crate) fn encrypt(&self) -> laravel::Result<String> {
+        let json = serde_json::json!({ "username": self.username, "password": self.password });
+        laravel::crypt::encrypt_string(&json.to_string())
+    }
+
+    /// The role stored in a tenant's data, if it has one.
+    pub(crate) fn of(tenant: &Tenant) -> laravel::Result<Option<Self>> {
+        let Some(cipher) = tenant.get::<String>(DATABASE_CREDENTIALS_KEY) else {
+            return Ok(None);
+        };
+        let json: Value = serde_json::from_str(&laravel::crypt::decrypt_string(&cipher)?)
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        let field = |name: &str| json.get(name).and_then(Value::as_str).map(str::to_owned);
+        match (field("username"), field("password")) {
+            (Some(username), Some(password)) => Ok(Some(Self { username, password })),
+            _ => Err(laravel::Error::msg(
+                "the stored database credentials are malformed",
+            )),
+        }
+    }
+
+    /// Refuse anything that is not a plain lowercase/digit token before it goes into SQL.
+    fn assert_plain(&self) -> laravel::Result<()> {
+        let plain =
+            |value: &str| !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric());
+        if plain(&self.username) && plain(&self.password) {
+            Ok(())
+        } else {
+            Err(laravel::Error::msg(
+                "database credentials must be letters and digits",
+            ))
+        }
+    }
+}
+
 /// Ids end up inside `CREATE DATABASE`, which cannot be parameterised.
 pub(crate) fn assert_safe(id: &str) -> laravel::Result<()> {
     let ok = !id.is_empty()
@@ -155,15 +220,33 @@ impl Tenants {
     }
 
     /// Create a tenant from a [`NewTenant`]. See [`create`](Self::create) for the guarantees.
-    pub async fn create_with(new: NewTenant) -> laravel::Result<Tenant> {
+    pub async fn create_with(mut new: NewTenant) -> laravel::Result<Tenant> {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
-        if new.data.contains_key(MAINTENANCE_KEY) {
-            return Err(Error::ReservedDataKey(MAINTENANCE_KEY.to_owned()).into());
+        // A configuration that cannot work is refused before anything is written, so there is
+        // nothing to clean up (the cleanup itself would use the same unsupported SQL).
+        if config.schema_per_tenant && !config.is_postgres() {
+            return Err(Error::SchemaModeNeedsPostgres.into());
+        }
+        for reserved in [MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY] {
+            if new.data.contains_key(reserved) {
+                return Err(Error::ReservedDataKey(reserved.to_owned()).into());
+            }
+        }
+        if config.database_users {
+            Self::check_database_users(&config)?;
         }
         if let Some(Value::String(name)) = new.data.get(DATABASE_NAME_KEY) {
             check_database_name(&config, name).await?;
         } else if new.data.contains_key(DATABASE_NAME_KEY) {
             return Err(Error::InvalidDatabaseName(String::new(), "it must be a string").into());
+        }
+
+        if config.database_users {
+            let role = DatabaseCredentials::generate();
+            new.data.insert(
+                DATABASE_CREDENTIALS_KEY.to_owned(),
+                Value::String(role.encrypt()?),
+            );
         }
 
         // An id that was asked for is used as is; a generated one is retried on a collision.
@@ -223,6 +306,114 @@ impl Tenants {
         }
         laravel::event::dispatch(TenantCreated(tenant.clone())).await?;
         Ok(tenant)
+    }
+
+    /// `database_users` needs a server database and a URL with room for the role.
+    fn check_database_users(config: &TenancyConfig) -> laravel::Result<()> {
+        if config.is_sqlite() {
+            return Err(Error::DatabaseUsersUnsupported("with SQLite, which has no users").into());
+        }
+        if config.schema_per_tenant {
+            return Err(
+                Error::DatabaseUsersUnsupported("together with `schema_per_tenant`").into(),
+            );
+        }
+        if !config.is_mysql() && !config.is_postgres() {
+            return Err(Error::DatabaseUsersUnsupported("with this database").into());
+        }
+        let template = &config.tenant_url_template;
+        if !template.contains("{user}") || !template.contains("{password}") {
+            return Err(Error::DatabaseUsersNeedPlaceholders.into());
+        }
+        Ok(())
+    }
+
+    /// Create the tenant's role and give it rights on its database alone.
+    async fn create_database_role(
+        config: &TenancyConfig,
+        id: &str,
+        database: &str,
+    ) -> laravel::Result<()> {
+        let role = Tenancy::database_credentials(config, id)
+            .await?
+            .ok_or_else(|| Error::MissingDatabaseCredentials(id.to_owned()))?;
+        role.assert_plain()?;
+        let (user, password) = (&role.username, &role.password);
+        let db = config.quote_name(database);
+        let statements: Vec<String> = if config.is_mysql() {
+            vec![
+                format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{password}'"),
+                format!("GRANT ALL PRIVILEGES ON {db}.* TO '{user}'@'%'"),
+            ]
+        } else {
+            vec![
+                format!("CREATE ROLE \"{user}\" LOGIN PASSWORD '{password}'"),
+                format!("ALTER DATABASE {db} OWNER TO \"{user}\""),
+                format!("REVOKE CONNECT ON DATABASE {db} FROM PUBLIC"),
+            ]
+        };
+        for sql in statements {
+            db::connection(CENTRAL_CONNECTION)?
+                .query(AssertSqlSafe(sql))
+                .unprepared()
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Drop the tenant's role, if it has one. Run after its database is gone.
+    async fn drop_database_role(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
+        let Some(role) = Tenancy::database_credentials(config, id).await? else {
+            return Ok(());
+        };
+        role.assert_plain()?;
+        let user = &role.username;
+        let sql = if config.is_mysql() {
+            format!("DROP USER IF EXISTS '{user}'@'%'")
+        } else {
+            format!("DROP ROLE IF EXISTS \"{user}\"")
+        };
+        db::connection(CENTRAL_CONNECTION)?
+            .query(AssertSqlSafe(sql))
+            .unprepared()
+            .await?;
+        Ok(())
+    }
+
+    /// Give a tenant's role a new password (`database_users`) and make the next connection use
+    /// it. The old password stops working at once.
+    pub async fn rotate_database_password(id: &str) -> laravel::Result<()> {
+        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        let current = Tenancy::database_credentials(&config, id)
+            .await?
+            .ok_or_else(|| Error::MissingDatabaseCredentials(id.to_owned()))?;
+        let next = DatabaseCredentials {
+            username: current.username.clone(),
+            password: laravel::str::random(40),
+        };
+        next.assert_plain()?;
+        let sql = if config.is_mysql() {
+            format!(
+                "ALTER USER '{}'@'%' IDENTIFIED BY '{}'",
+                next.username, next.password
+            )
+        } else {
+            format!(
+                "ALTER ROLE \"{}\" PASSWORD '{}'",
+                next.username, next.password
+            )
+        };
+        db::connection(CENTRAL_CONNECTION)?
+            .query(AssertSqlSafe(sql))
+            .unprepared()
+            .await?;
+        let cipher = next.encrypt()?;
+        Self::edit_data(id, |data| {
+            data.insert(DATABASE_CREDENTIALS_KEY.to_owned(), Value::String(cipher));
+        })
+        .await?;
+        Tenancy::forget_connection(&config, id);
+        Ok(())
     }
 
     /// Insert the tenant row, refusing an id that exists. Only a tenant inserted here is ours to
@@ -404,7 +595,7 @@ impl Tenants {
     /// same tenant can overwrite each other's change. `tenancy_db_name` and `maintenance_mode`
     /// have dedicated methods and are refused here: changing them would repoint or stop a tenant.
     pub async fn set(id: &str, key: &str, value: impl Serialize) -> laravel::Result<()> {
-        if key == DATABASE_NAME_KEY || key == MAINTENANCE_KEY {
+        if [DATABASE_NAME_KEY, MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY].contains(&key) {
             return Err(Error::ReservedDataKey(key.to_owned()).into());
         }
         let value =
@@ -417,7 +608,7 @@ impl Tenants {
 
     /// Remove an entry of a tenant's `data`.
     pub async fn forget(id: &str, key: &str) -> laravel::Result<()> {
-        if key == DATABASE_NAME_KEY || key == MAINTENANCE_KEY {
+        if [DATABASE_NAME_KEY, MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY].contains(&key) {
             return Err(Error::ReservedDataKey(key.to_owned()).into());
         }
         Self::edit_data(id, |data| {
@@ -617,13 +808,24 @@ impl Tenants {
     pub async fn create_database(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
         assert_safe(id)?;
         laravel::event::dispatch(CreatingDatabase(id.to_owned())).await?;
+        if config.schema_per_tenant && !config.is_postgres() {
+            return Err(Error::SchemaModeNeedsPostgres.into());
+        }
         if !config.is_sqlite() {
             let database = Tenancy::database_name(config, id).await?;
-            let sql = format!("CREATE DATABASE {}", config.quote_name(&database));
+            let kind = if config.schema_per_tenant {
+                "SCHEMA"
+            } else {
+                "DATABASE"
+            };
+            let sql = format!("CREATE {kind} {}", config.quote_name(&database));
             db::connection(CENTRAL_CONNECTION)?
                 .query(AssertSqlSafe(sql))
                 .unprepared()
                 .await?;
+            if config.database_users {
+                Self::create_database_role(config, id, &database).await?;
+            }
         }
         laravel::event::dispatch(DatabaseCreated(id.to_owned())).await
     }
@@ -643,11 +845,21 @@ impl Tenants {
                 }
             }
         } else {
-            let sql = format!("DROP DATABASE IF EXISTS {}", config.quote_name(&database));
+            let sql = if config.schema_per_tenant {
+                format!(
+                    "DROP SCHEMA IF EXISTS {} CASCADE",
+                    config.quote_name(&database)
+                )
+            } else {
+                format!("DROP DATABASE IF EXISTS {}", config.quote_name(&database))
+            };
             db::connection(CENTRAL_CONNECTION)?
                 .query(AssertSqlSafe(sql))
                 .unprepared()
                 .await?;
+            if config.database_users {
+                Self::drop_database_role(config, id).await?;
+            }
         }
         laravel::event::dispatch(DatabaseDeleted(id.to_owned())).await
     }

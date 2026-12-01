@@ -44,6 +44,16 @@ pub enum Error {
     #[error("this session belongs to another tenant")]
     #[status(403)]
     SessionBelongsToAnotherTenant,
+    #[error("`schema_per_tenant` needs a PostgreSQL `tenant_url_template`")]
+    SchemaModeNeedsPostgres,
+    #[error("`database_users` needs `{{user}}` and `{{password}}` in `tenant_url_template`")]
+    DatabaseUsersNeedPlaceholders,
+    #[error("`database_users` is not supported {0}")]
+    DatabaseUsersUnsupported(&'static str),
+    #[error(
+        "tenant `{0}` has no database credentials; it was created before `database_users` was on"
+    )]
+    MissingDatabaseCredentials(String),
     #[error("tenant `{0}` does not exist")]
     #[status(404)]
     NoSuchTenant(String),

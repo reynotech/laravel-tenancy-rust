@@ -7,6 +7,7 @@ use crate::config::{CENTRAL_CONNECTION, TenancyConfig};
 use crate::events::{TenancyEnded, TenancyInitialized};
 use crate::models::Tenant;
 use laravel::config::database::ConnectionConfig;
+use laravel::db::sqlx::AssertSqlSafe;
 use laravel::{context, db};
 use std::future::Future;
 
@@ -76,9 +77,12 @@ impl Tenancy {
         db::using_connection(CENTRAL_CONNECTION, work).await
     }
 
-    /// Name of the database a tenant lives in: its `tenancy_db_name` when it has one, otherwise
-    /// `prefix + id + suffix`. A tenant that is not in the table gets the default name.
-    pub async fn database_name(config: &TenancyConfig, tenant_id: &str) -> laravel::Result<String> {
+    /// What it takes to reach a tenant's database: its name (`tenancy_db_name`, else
+    /// `prefix + id + suffix`) and, with `database_users`, its role. One read of the tenant row.
+    async fn connection_info(
+        config: &TenancyConfig,
+        tenant_id: &str,
+    ) -> laravel::Result<(String, Option<crate::tenants::DatabaseCredentials>)> {
         let tenant = Self::central(async {
             Tenant::query()
                 .filter(Tenant::id.eq(tenant_id.to_owned()))
@@ -86,13 +90,34 @@ impl Tenancy {
                 .await
         })
         .await?;
-        Ok(tenant
+        let name = tenant
+            .as_ref()
             .and_then(|tenant| tenant.get::<String>(crate::tenants::DATABASE_NAME_KEY))
-            .unwrap_or_else(|| config.database_name(tenant_id)))
+            .unwrap_or_else(|| config.database_name(tenant_id));
+        let credentials = match (&tenant, config.database_users) {
+            (Some(tenant), true) => crate::tenants::DatabaseCredentials::of(tenant)?,
+            _ => None,
+        };
+        Ok((name, credentials))
+    }
+
+    /// Name of the database a tenant lives in: its `tenancy_db_name` when it has one, otherwise
+    /// `prefix + id + suffix`. A tenant that is not in the table gets the default name.
+    pub async fn database_name(config: &TenancyConfig, tenant_id: &str) -> laravel::Result<String> {
+        Ok(Self::connection_info(config, tenant_id).await?.0)
+    }
+
+    /// The database role generated for a tenant (`database_users`), if it has one.
+    pub async fn database_credentials(
+        config: &TenancyConfig,
+        tenant_id: &str,
+    ) -> laravel::Result<Option<crate::tenants::DatabaseCredentials>> {
+        Ok(Self::connection_info(config, tenant_id).await?.1)
     }
 
     /// Register the tenant's connection if it is not registered yet. Pools open on the first
-    /// query. The tenant row is read once per process, to find a database name of its own.
+    /// query. The tenant row is read once per process, to find a database name of its own and
+    /// its role.
     pub async fn ensure_connection(
         config: &TenancyConfig,
         tenant_id: &str,
@@ -100,11 +125,25 @@ impl Tenancy {
         let name = config.connection_name(tenant_id);
         let manager = db::manager();
         if !manager.connection_names().contains(&name) {
-            let database = Self::database_name(config, tenant_id).await?;
-            manager.add_connection(
-                &name,
-                ConnectionConfig::new(config.url_for_database(&database)),
-            );
+            let (database, credentials) = Self::connection_info(config, tenant_id).await?;
+            let url = match (config.database_users, credentials) {
+                (true, Some(role)) => {
+                    config.url_for_database_as(&database, &role.username, &role.password)
+                }
+                (true, None) => {
+                    return Err(
+                        crate::Error::MissingDatabaseCredentials(tenant_id.to_owned()).into(),
+                    );
+                }
+                (false, _) => config.url_for_database(&database),
+            };
+            let mut connection = ConnectionConfig::new(url);
+            if config.schema_per_tenant {
+                // Every connection of the pool starts inside the tenant's schema.
+                connection =
+                    connection.initialize(AssertSqlSafe(config.search_path_sql(&database)));
+            }
+            manager.add_connection(&name, connection);
         }
         Ok(name)
     }

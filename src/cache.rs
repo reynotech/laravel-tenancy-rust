@@ -33,8 +33,17 @@ impl TenantCacheSettings {
     }
 }
 
-/// Wraps another store and namespaces every key: `t:<tenant>:<key>` inside a tenant scope and
-/// `c:<key>` in the central context. Tenant ids never contain `:`, so no key can collide.
+/// How long a tenant's generation counter lives. It has to outlast every key written under it.
+const GENERATION_TTL: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
+
+/// Wraps another store and namespaces every key: `t:<tenant>:<generation>:<key>` inside a tenant
+/// scope and `c:<key>` in the central context. Tenant ids never contain `:`, so no key can
+/// collide.
+///
+/// Each tenant has a generation number (`g:<tenant>`). Flushing a tenant adds one to it, which
+/// makes every key it wrote unreachable at once, without scanning the store (the PHP package does
+/// the same job with cache tags). The orphaned values are not deleted; they expire with their TTL.
+/// The price is one extra read of the generation on every operation inside a tenant.
 pub struct TenantCacheStore {
     inner: Repository,
 }
@@ -44,10 +53,18 @@ impl TenantCacheStore {
         Self { inner }
     }
 
-    fn key(key: &str) -> String {
+    /// The namespaced key for the current scope.
+    async fn key(&self, key: &str) -> laravel::Result<String> {
         match Tenancy::tenant_id() {
-            Some(tenant) => format!("t:{tenant}:{key}"),
-            None => format!("c:{key}"),
+            Some(tenant) => {
+                let generation = self
+                    .inner
+                    .get::<i64>(&format!("g:{tenant}"))
+                    .await?
+                    .unwrap_or(0);
+                Ok(format!("t:{tenant}:{generation}:{key}"))
+            }
+            None => Ok(format!("c:{key}")),
         }
     }
 }
@@ -67,7 +84,7 @@ impl Store for TenantCacheStore {
     async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
         Ok(self
             .inner
-            .get::<serde_json::Value>(&Self::key(key))
+            .get::<serde_json::Value>(&self.key(key).await?)
             .await?
             .map(|value| match value {
                 serde_json::Value::String(text) => text,
@@ -76,35 +93,43 @@ impl Store for TenantCacheStore {
     }
 
     async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<()> {
-        self.inner.put(&Self::key(key), to_inner(&value), ttl).await
+        self.inner
+            .put(&self.key(key).await?, to_inner(&value), ttl)
+            .await
     }
 
     async fn add(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
-        self.inner.add(&Self::key(key), to_inner(&value), ttl).await
+        self.inner
+            .add(&self.key(key).await?, to_inner(&value), ttl)
+            .await
     }
 
     async fn increment(&self, key: &str, by: i64) -> laravel::Result<Option<i64>> {
-        self.inner.increment(&Self::key(key), by).await
+        self.inner.increment(&self.key(key).await?, by).await
     }
 
     async fn increment_or_add(&self, key: &str, by: i64, ttl: Duration) -> laravel::Result<i64> {
-        self.inner.increment_or_add(&Self::key(key), by, ttl).await
+        self.inner
+            .increment_or_add(&self.key(key).await?, by, ttl)
+            .await
     }
 
     async fn forget(&self, key: &str) -> laravel::Result<bool> {
-        self.inner.forget(&Self::key(key)).await
+        self.inner.forget(&self.key(key).await?).await
     }
 
-    /// A generic store cannot delete by prefix, so a flush would wipe every tenant's data.
-    /// It is refused inside a tenant scope and forwarded in the central context.
+    /// Inside a tenant scope, forget everything that tenant cached and nothing else. In the
+    /// central context it flushes the whole underlying store, every tenant's data included.
     async fn flush(&self) -> laravel::Result<()> {
-        if let Some(tenant) = Tenancy::tenant_id() {
-            return Err(laravel::Error::msg(format!(
-                "cannot flush the shared cache from tenant `{tenant}`: it would delete every tenant's data; \
-                 forget the keys one by one, or flush from the central context"
-            )));
+        match Tenancy::tenant_id() {
+            Some(tenant) => {
+                self.inner
+                    .increment_or_add(&format!("g:{tenant}"), 1, GENERATION_TTL)
+                    .await?;
+                Ok(())
+            }
+            None => self.inner.flush().await,
         }
-        self.inner.flush().await
     }
 }
 
