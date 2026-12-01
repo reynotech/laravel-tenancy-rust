@@ -20,6 +20,9 @@ pub struct TenancyConfig {
     /// Connection URL for a tenant. `{database}` is replaced with the database name.
     /// Example: `postgres://app:secret@127.0.0.1/{database}`.
     pub tenant_url_template: String,
+    /// Disk that holds tenant files (see `TenantDisk`). When set, deleting a tenant also deletes
+    /// `tenants/<id>/` on that disk. `None` leaves files alone.
+    pub storage_disk: Option<String>,
     /// Prefix of the runtime connection registered for each tenant.
     pub connection_prefix: String,
     /// Migrations that run once per tenant database (the PHP `database/migrations/tenant`).
@@ -34,6 +37,7 @@ impl Default for TenancyConfig {
             database_prefix: "tenant".into(),
             database_suffix: String::new(),
             tenant_url_template: String::new(),
+            storage_disk: None,
             connection_prefix: "tenant_".into(),
             tenant_migrations: Migrations::default(),
         }
@@ -57,6 +61,7 @@ impl TenancyConfig {
             tenant_url_template: env
                 .get("TENANCY_DATABASE_URL")
                 .unwrap_or(defaults.tenant_url_template),
+            storage_disk: env.get("TENANCY_STORAGE_DISK"),
             connection_prefix: defaults.connection_prefix,
             tenant_migrations: defaults.tenant_migrations,
         }

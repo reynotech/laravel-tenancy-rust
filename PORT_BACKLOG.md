@@ -1,160 +1,161 @@
-# Port backlog: archtechx/tenancy → tenancy-rust
+# Port backlog: archtechx/tenancy -> tenancy-rust
 
-Fuente: árbol `src/` de [archtechx/tenancy](https://github.com/archtechx/tenancy). Este archivo se actualiza con cada cambio del port.
+Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tenancy). This file is updated with every change to the port.
 
-**Leyenda:** ✅ hecho y probado · 🟡 parcial o escrito sin probar · ⬜ pendiente · ⛔ no se porta (con razón)
+**Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Resumen (84 entradas):** ✅ 20 · 🟡 16 · ⬜ 44 · ⛔ 4
+**Summary (88 entries):** ✅ 23 · 🟡 17 · ⬜ 43 · ⛔ 5
 
-Tests: 21 de integración, 32 de integración (aislamiento, scopes anidados, rollback, borrado con sesiones abiertas, ids peligrosos, dominios, HTTP, queue, comandos), corridos en SQLite, MySQL 8.4 y PostgreSQL 17.
+Tests: 52 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, cache, filesystem, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
-## Prioridad siguiente (P1)
+## Next up (P1)
 
-- ⬜ **Contracts: TenancyBootstrapper / Feature** (Núcleo): Hoy el bootstrapper de DB está fijo en `run`. Hace falta un trait de extensión para cache, filesystem, etc.
-- 🟡 **QueueTenancyBootstrapper** (Bootstrappers): `Tenancy::resume` + job middleware `tenant_scoped`; el context viaja en el dispatch (lo hace el framework). Probado con dispatch sync y con `resume`; **no** probado con un worker real. Cada job debe declarar el middleware.
-- ⬜ **CacheTenancyBootstrapper / CacheTagsBootstrapper / DatabaseCacheBootstrapper** (Bootstrappers): Bloqueado por investigación: el prefijo de cache se fija en config al arrancar. Posible camino: stores nombrados por tenant o wrapper de keys.
-- ⬜ **FilesystemTenancyBootstrapper** (Bootstrappers): Los discos se registran en config; investigar `add_disk` en runtime o wrapper con prefijo de ruta.
+- 🟡 **QueueTenancyBootstrapper** (Bootstrappers): `Tenancy::resume` + `tenant_scoped` job middleware; the context travels with the dispatch (the framework does that). Tested with sync dispatch and with `resume`; **not** tested with a real worker. Each job has to declare the middleware.
 
-## Núcleo
+## Core
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | Tenancy::initialize() / end() |  | `Tenancy::run(&tenant, fut)`: scope por future, restaura el tenant anterior. Sin estado global a propósito. Tests: aislamiento, anidado. |
-| ✅ | tenancy()->central(fn) |  | `Tenancy::central(fut)`. Test: escape dentro de un tenant. |
-| 🟡 | tenant() / tenant('id') / tenancy()->initialized | P3 | `Tenancy::tenant_id()`, `tenant()`, `initialized()`. Faltan atajos tipo `tenant('key')`. |
-| ✅ | TenancyServiceProvider |  | `service_provider()` con spatie-laravel-package-tools (config, migraciones, comandos, install, boot-check). |
-| ⬜ | tenancy()->runForMultiple() | P2 | Iterar tenants con scope; base para `tenants:run`. |
-| ⬜ | Contracts: TenancyBootstrapper / Feature | P1 | Hoy el bootstrapper de DB está fijo en `run`. Hace falta un trait de extensión para cache, filesystem, etc. |
-| ⬜ | Contracts: TenantResolver / UniqueIdentifierGenerator | P2 | Los resolvers son funciones sueltas. |
-| 🟡 | Contracts: Tenant / Domain / SingleDomainTenant | P2 | Modelos concretos `Tenant` y `Domain`; no hay forma de extenderlos con columnas propias. |
+| ✅ | Tenancy::initialize() / end() |  | `Tenancy::run(&tenant, fut)`: a scope per future that restores the previous tenant. No global state, on purpose. Tests: isolation, nesting. |
+| ✅ | tenancy()->central(fn) |  | `Tenancy::central(fut)`. Test: escape hatch inside a tenant. |
+| 🟡 | tenant() / tenant('id') / tenancy()->initialized | P3 | `Tenancy::tenant_id()`, `tenant()`, `initialized()`. Shortcuts such as `tenant('key')` are missing. |
+| ✅ | TenancyServiceProvider |  | `service_provider()` built with spatie-laravel-package-tools (config, migrations, commands, install, boot check). |
+| ⬜ | tenancy()->runForMultiple() | P2 | Iterate tenants with a scope; the base for `tenants:run`. |
+| ⛔ | Contracts: TenancyBootstrapper / Feature |  | Replaced by design. PHP needs bootstrap()/revert() because tenancy is global state. Here `Tenancy::run` puts the tenant id in the context, so concerns are either wrappers that read `Tenancy::tenant_id()` on every call (cache, filesystem) or listeners for `TenancyInitialized`/`TenancyEnded`. No trait is needed. |
+| ⬜ | Contracts: TenantResolver / UniqueIdentifierGenerator | P2 | Resolvers are plain functions today. |
+| 🟡 | Contracts: Tenant / Domain / SingleDomainTenant | P2 | Concrete `Tenant` and `Domain` models; there is no way to extend them with custom columns. |
 
 ## Bootstrappers
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | DatabaseTenancyBootstrapper |  | `db::using_connection` + `add_connection` en runtime. Probado en SQLite. |
-| 🟡 | QueueTenancyBootstrapper | P1 | `Tenancy::resume` + job middleware `tenant_scoped`; el context viaja en el dispatch (lo hace el framework). Probado con dispatch sync y con `resume`; **no** probado con un worker real. Cada job debe declarar el middleware. |
-| ⬜ | PersistentQueueTenancyBootstrapper | P3 | Mantener el tenant entre jobs de un mismo worker. |
-| ⬜ | CacheTenancyBootstrapper / CacheTagsBootstrapper / DatabaseCacheBootstrapper | P1 | Bloqueado por investigación: el prefijo de cache se fija en config al arrancar. Posible camino: stores nombrados por tenant o wrapper de keys. |
-| ⬜ | FilesystemTenancyBootstrapper | P1 | Los discos se registran en config; investigar `add_disk` en runtime o wrapper con prefijo de ruta. |
-| ⬜ | RedisTenancyBootstrapper | P3 | Prefijo de keys por tenant. |
-| ⬜ | DatabaseSessionBootstrapper | P3 | Sesiones en la base del tenant. |
-| ⬜ | BroadcastChannelPrefix / BroadcastingConfig | P3 | Depende del módulo broadcasting. |
-| 🟡 | LogChannelBootstrapper | P3 | `context::add("tenant_id")` ya etiqueta cada línea de log; falta canal/archivo por tenant. |
-| ⬜ | MailConfigBootstrapper | P3 | Config SMTP por tenant. |
-| ⬜ | RootUrlBootstrapper / UrlGeneratorBootstrapper (+ Overrides/TenancyUrlGenerator) | P2 | `laravel::url::*` lee del context; ver si se puede sobreescribir el host por tenant. |
-| ⬜ | TenantConfigBootstrapper (+ Features/TenantConfig) | P3 | La config de Rust es tipada e inmutable tras el arranque; hay que rediseñar (valores por tenant en el context). |
-| ⬜ | PostgresRLSBootstrapper (+ RLS/*) | P3 | Alternativa a multi-database; después de single-database. |
-| ⛔ | Integrations/* |  | Específicos de paquetes PHP (Fortify, Sanctum...). |
+| ✅ | DatabaseTenancyBootstrapper |  | `db::using_connection` + runtime `add_connection`. Tested on SQLite, MySQL and PostgreSQL. |
+| 🟡 | QueueTenancyBootstrapper | P1 | `Tenancy::resume` + `tenant_scoped` job middleware; the context travels with the dispatch (the framework does that). Tested with sync dispatch and with `resume`; **not** tested with a real worker. Each job has to declare the middleware. |
+| ⬜ | PersistentQueueTenancyBootstrapper | P3 | Keep the tenant across jobs of the same worker. |
+| ✅ | CacheTenancyBootstrapper (key namespacing) |  | `TenantCacheStore`: a custom `tenant` cache driver that wraps any configured store (`TenantCacheSettings::new("redis")`) and namespaces keys as `t:<tenant>:<key>` / `c:<key>` from the context. Works in spawned tasks and queued jobs. Integers stay raw so `increment` works. A tenant cannot `flush` the shared store (it would wipe every tenant); central can. 11 tests, 3 backends. Locks are not wrapped yet. |
+| ⬜ | CacheTagsBootstrapper / DatabaseCacheBootstrapper / per-tenant flush | P2 | Tags and prefix-deletion are not in the framework's `Store` trait, so a per-tenant `flush` is impossible on a generic store. Needs an inner store that supports deleting by prefix, or tracking keys per tenant. |
+| ⬜ | Cache locks (`acquire_lock` etc.) per tenant | P2 | The wrapper leaves the `Store` lock methods at their default (unsupported); `rate_limit` and `Lock` on a tenant store will fail until they are namespaced. |
+| 🟡 | FilesystemTenancyBootstrapper | P2 | `TenantDisk` wraps a configured disk and roots every path at `tenants/<id>/` (central uses paths as given). It has to be explicit: `laravel::storage::Disk` is a concrete type with no driver hook, so `storage::disk()` cannot be made tenant-aware. Paths that could leave the tenant directory (`..`, absolute, backslash, NUL) are rejected, destinations of copy/move included. Wrapped: put/get/json/exists/missing/size/delete/copy/move_to/make_directory/directory_exists/delete_directory. Missing: listing (`files`, `directories`), streams, `put_file`, `metadata`, URLs. 9 tests. |
+| ⬜ | RedisTenancyBootstrapper | P3 | Per-tenant key prefix. |
+| ⬜ | DatabaseSessionBootstrapper | P3 | Sessions in the tenant database. |
+| ⬜ | BroadcastChannelPrefix / BroadcastingConfig | P3 | Depends on the broadcasting module. |
+| 🟡 | LogChannelBootstrapper | P3 | `context::add("tenant_id")` already tags every log line; a per-tenant channel or file is missing. |
+| ⬜ | MailConfigBootstrapper | P3 | Per-tenant SMTP config. |
+| ⬜ | RootUrlBootstrapper / UrlGeneratorBootstrapper (+ Overrides/TenancyUrlGenerator) | P2 | `laravel::url::*` reads from the context; check whether the host can be overridden per tenant. |
+| ⬜ | TenantConfigBootstrapper (+ Features/TenantConfig) | P3 | Rust config is typed and immutable after boot; needs a redesign (per-tenant values in the context). |
+| ⬜ | PostgresRLSBootstrapper (+ RLS/*) | P3 | Alternative to multi-database; after single-database. |
+| ⛔ | Integrations/* |  | Specific to PHP packages (Fortify, Sanctum...). |
 
-## Base de datos
+## Database
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | TenantDatabaseManagers: SQLite |  | Crear/borrar archivo. Probado. |
-| ✅ | TenantDatabaseManagers: MySQL (CREATE/DROP DATABASE) |  | Probado en MySQL 8.4 (Quay `tenancy-mysql`). Encontró un bug real: las comillas dobles fallaban; ahora se usan backticks. |
-| ✅ | TenantDatabaseManagers: PostgreSQL (CREATE/DROP DATABASE) |  | Probado en PostgreSQL 17 (Quay `tenancy-postgres`). Hallazgo: `DROP DATABASE` falla con *being accessed by other users* si el pool del tenant sigue abierto; `delete` cierra el pool antes y hay un test que lo cubre. |
-| ⬜ | Borrado con sesiones de otros workers | P2 | `delete` solo cierra el pool de este proceso. Sesiones de otros procesos pueden bloquear el `DROP` en Postgres; evaluar `DROP DATABASE ... WITH (FORCE)` (PG 13+) detrás de una opción. |
-| ⬜ | Managers con usuario por tenant (PermissionControlled) / schema por tenant | P3 |  |
-| 🟡 | DatabaseConfig (db name/usuario/password por tenant) | P2 | Solo prefix, suffix y plantilla de URL global; faltan overrides por tenant. |
-| ⬜ | TenantScope / ParentModelScope / BelongsToTenant (single-database) | P2 | Es el modo de tenancy que falta. Depende de si `#[model]` soporta scopes globales. |
-| 🟡 | Concerns: CentralConnection / TenantConnection | P3 | `#[model(connection = "central")]` ya existe; falta un equivalente para modelos de tenant. |
-| ⬜ | Concerns: HasDomains / HasDatabase / HasDataColumn / HasInternalKeys | P2 | `HasDataColumn` (columna `data` JSON, atributos virtuales) es lo más usado. |
-| ⬜ | Concerns: GeneratesIds + UniqueIdentifierGenerators (UUID, UUIDv7, ULID, hex, int, string) | P2 | Hoy el id lo pasa quien llama. |
-| ✅ | Concerns: ConvertsDomainsToLowercase |  | Hooks de modelo `creating`/`updating` en `Domain` + `normalize_domain` (minúsculas, trim, sin punto final); el host de la request y `central_domains` también se normalizan. `insert`/updates masivos se saltan los hooks (documentado). 9 tests. |
-| 🟡 | Concerns: EnsuresDomainIsNotOccupied | P2 | Un dominio duplicado (también por mayúsculas) falla y `create` hace rollback, probado; falta la excepción tipada `DomainOccupiedByOtherTenant` (hoy es el error de la base). |
-| ⬜ | Concerns: HasPending / pending tenants (+ comandos Create/ClearPendingTenants) | P3 | Pool de tenants pre-creados. |
+| ✅ | TenantDatabaseManagers: SQLite |  | Create/delete the file. Tested. |
+| ✅ | TenantDatabaseManagers: MySQL (CREATE/DROP DATABASE) |  | Tested on MySQL 8.4 (Quay `tenancy-mysql`). Found a real bug: double quotes failed; backticks are used now. |
+| ✅ | TenantDatabaseManagers: PostgreSQL (CREATE/DROP DATABASE) |  | Tested on PostgreSQL 17 (Quay `tenancy-postgres`). Finding: `DROP DATABASE` fails with *being accessed by other users* while the tenant's pool is open; `delete` closes the pool first and a test covers it. |
+| ⬜ | Deleting while other workers hold sessions | P2 | `delete` only closes this process's pool. Sessions from other processes can block the `DROP` on PostgreSQL; consider `DROP DATABASE ... WITH (FORCE)` (PG 13+) behind an option. |
+| ⬜ | Per-tenant database user / schema-per-tenant managers | P3 |  |
+| 🟡 | DatabaseConfig (per-tenant db name/user/password) | P2 | Only a global prefix, suffix and URL template; per-tenant overrides are missing. |
+| ⬜ | TenantScope / ParentModelScope / BelongsToTenant (single-database) | P2 | The tenancy mode that is missing. Depends on whether `#[model]` supports global scopes. |
+| 🟡 | Concerns: CentralConnection / TenantConnection | P3 | `#[model(connection = "central")]` exists; an equivalent for tenant models is missing. |
+| ⬜ | Concerns: HasDomains / HasDatabase / HasDataColumn / HasInternalKeys | P2 | `HasDataColumn` (a JSON `data` column with virtual attributes) is the most used. |
+| ⬜ | Concerns: GeneratesIds + UniqueIdentifierGenerators (UUID, UUIDv7, ULID, hex, int, string) | P2 | The caller passes the id today. |
+| ✅ | Concerns: ConvertsDomainsToLowercase |  | `creating`/`updating` model hooks on `Domain` + `normalize_domain` (lowercase, trim, no trailing dot); the request host and `central_domains` are normalized too. Bulk `insert`/updates skip hooks (documented). 9 tests. |
+| 🟡 | Concerns: EnsuresDomainIsNotOccupied | P2 | A duplicate domain (also by case) fails and `create` rolls back, tested; the typed `DomainOccupiedByOtherTenant` error is missing (today it is the database error). |
+| ✅ | Domain uniqueness |  | Unique index + normalization: `ACME.test` and `acme.test` are the same domain. Tested on the 3 backends. |
+| ⬜ | Concerns: HasPending / pending tenants (+ Create/ClearPendingTenants commands) | P3 | Pool of pre-created tenants. |
 | ⬜ | Concerns: MaintenanceMode (+ Up/Down, CheckTenantForMaintenanceMode) | P3 |  |
-| ✅ | Domain: unicidad |  | Índice único + normalización: `ACME.test` y `acme.test` son el mismo dominio. Probado en los 3 backends. |
 
 ## Resolvers
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | DomainTenantResolver |  | `resolvers::by_domain`. Probado. |
-| ✅ | Subdominio |  | `resolvers::by_subdomain`. Probado. |
-| ⬜ | PathTenantResolver | P2 | `/{tenant}/...`; hace falta un extractor de parámetro de ruta. |
+| ✅ | DomainTenantResolver |  | `resolvers::by_domain`. Tested. |
+| ✅ | Subdomain |  | `resolvers::by_subdomain`. Tested. |
+| ⬜ | PathTenantResolver | P2 | `/{tenant}/...`; needs a route parameter extractor. |
 | ⬜ | RequestDataTenantResolver (header / query) | P2 |  |
-| ⬜ | CachedTenantResolver | P2 | Hoy cada request hace 2 queries centrales. Depende del cache. |
+| ⬜ | CachedTenantResolver | P2 | Every request makes 2 central queries today. Depends on the cache bootstrapper. |
 
 ## Middleware
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | InitializeTenancyByDomain |  | Probado por HTTP. |
-| ✅ | InitializeTenancyBySubdomain |  | Probado por HTTP. |
-| ✅ | PreventAccessFromUnwantedDomains (solo lado central) |  | `prevent_access_from_central_domains`. Probado. Falta el modo contrario (RouteMode). |
+| ✅ | InitializeTenancyByDomain |  | Tested over HTTP. |
+| ✅ | InitializeTenancyBySubdomain |  | Tested over HTTP. |
+| ✅ | PreventAccessFromUnwantedDomains (central side only) |  | `prevent_access_from_central_domains`. Tested. The opposite mode (RouteMode) is missing. |
 | ⬜ | InitializeTenancyByDomainOrSubdomain | P2 |  |
 | ⬜ | InitializeTenancyByPath | P2 |  |
 | ⬜ | InitializeTenancyByRequestData / ByOriginHeader | P2 |  |
-| ⬜ | IdentificationMiddleware (onFail personalizable) | P2 | Hoy falla siempre con 404. |
+| ⬜ | IdentificationMiddleware (customizable onFail) | P2 | It always fails with a 404 today. |
 | ⬜ | ScopeSessions | P3 |  |
 | ⬜ | Enums Context / RouteMode, DealsWithRouteContexts, CloneRoutesAsTenant | P3 |  |
 
 ## Jobs
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | CreateDatabase / MigrateDatabase / DeleteDatabase / DeleteDomains | P2 | Existen como pasos inline en `Tenants::create/delete`, con rollback. PHP los encola en un pipeline; falta la versión en cola y los hooks por evento. |
-| ⬜ | SeedDatabase | P2 | Usar la API de seeders del framework dentro del scope. |
-| ⬜ | Storage: CreateStorageSymlinks / RemoveStorageSymlinks / DeleteTenantStorage | P3 | Depende de filesystem. |
+| 🟡 | CreateDatabase / MigrateDatabase / DeleteDatabase / DeleteDomains | P2 | They exist as inline steps in `Tenants::create/delete`, with rollback. PHP queues them in a pipeline; the queued version and per-event hooks are missing. |
+| ⬜ | SeedDatabase | P2 | Use the framework's seeder API inside the scope. |
+| ✅ | DeleteTenantStorage |  | `Tenants::delete` removes `tenants/<id>/` on `TenancyConfig::storage_disk` (env `TENANCY_STORAGE_DISK`); a no-op when it is unset. Tested: removes only that tenant. |
+| ⬜ | Storage: CreateStorageSymlinks / RemoveStorageSymlinks | P3 | Needs mount-path support per tenant disk. |
 
-## Comandos
+## Commands
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | tenants:migrate | P2 | Escrito y probado con `--tenants`. Faltan `--pretend`, `--force`, `--step` y los chunks en paralelo. |
-| ✅ | tenants:list |  | Probado. |
-| 🟡 | tenancy:install | P3 | Solo imprime los pasos; el PHP publica config, rutas y providers. |
-| ✅ | tenants:create (no existe en PHP) |  | Extra del port. Probado. |
-| ⬜ | tenants:run (ejecutar cualquier comando por tenant) + TenantAwareCommand | P2 | Hace falta poder invocar un comando de consola desde código. |
+| 🟡 | tenants:migrate | P2 | Written and tested with `--tenants`. `--pretend`, `--force`, `--step` and parallel chunks are missing. |
+| ✅ | tenants:list |  | Tested. |
+| 🟡 | tenancy:install | P3 | Only prints the steps; PHP publishes config, routes and providers. |
+| ✅ | tenants:create (does not exist in PHP) |  | Extra in the port. Tested. |
+| ⬜ | tenants:run (run any command per tenant) + TenantAwareCommand | P2 | Needs a way to invoke a console command from code. |
 | ⬜ | tenants:seed | P2 |  |
-| ⬜ | tenants:migrate-fresh | P3 | El framework tiene `migrate:fresh`. |
-| ⬜ | tenants:rollback (+ evento DatabaseRolledBack) | P3 | Pendiente de que el framework lo soporte: hoy las migraciones de Laravel Rust son forward-only, pero se espera pronto. Cuando llegue: comando que itere tenants y reutilice el rollback del `Migrator`. |
-| ⛔ | tenants:dump / tinker / MigrateFreshOverride |  | No hay equivalente directo o no aplica. |
-| ⬜ | tenants:link (symlinks de storage) | P3 |  |
-| ⬜ | PurgeImpersonationTokens / CreateUserWithRLSPolicies | P3 | Dependen de impersonation y RLS. |
+| ⬜ | tenants:migrate-fresh | P3 | The framework has `migrate:fresh`. |
+| ⬜ | tenants:rollback (+ DatabaseRolledBack event) | P3 | Waiting for framework support: Laravel Rust migrations are forward-only today, but this is expected soon. When it lands: a command that iterates tenants and reuses the `Migrator` rollback. |
+| ⛔ | tenants:dump / tinker / MigrateFreshOverride |  | No direct equivalent, or not applicable. |
+| ⬜ | tenants:link (storage symlinks) | P3 |  |
+| ⬜ | PurgeImpersonationTokens / CreateUserWithRLSPolicies | P3 | Depend on impersonation and RLS. |
 
 ## Features
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
 | ⬜ | UserImpersonation | P3 |  |
 | ⬜ | CrossDomainRedirect | P3 |  |
-| ⬜ | ViteBundler / TenantAssetController | P3 | Existe `laravel-vite-rust`. |
-| ⬜ | DisallowSqliteAttach | P2 | **Bloqueado por el framework.** PHP usa el authorizer de SQLite (deniega `SQLITE_ATTACH`). Aquí: sqlx no tiene API de authorizer, el pool del framework usa `after_connect` internamente pero no lo expone, y `ConnectionConfig::initialize(sql)` no alcanza (no hay PRAGMA que bloquee `ATTACH`). Pedir upstream un hook de conexión. Mitigación actual, probada: ids restringidos a `[A-Za-z0-9_-]` (sin path traversal) y `query!` exige SQL literal; el SQL dinámico requiere `AssertSqlSafe`. |
-| ⛔ | TelescopeTags |  | No existe Telescope en Laravel Rust. |
+| ⬜ | ViteBundler / TenantAssetController | P3 | `laravel-vite-rust` exists. |
+| ⬜ | DisallowSqliteAttach | P2 | **Blocked by the framework.** PHP uses SQLite's authorizer (denies `SQLITE_ATTACH`). Here: sqlx has no authorizer API, the framework pool uses `after_connect` internally but does not expose it, and `ConnectionConfig::initialize(sql)` is not enough (no PRAGMA blocks `ATTACH`). Ask upstream for a connection hook. Current mitigation, tested: ids restricted to `[A-Za-z0-9_-]` (no path traversal) and `query!` requires literal SQL; dynamic SQL needs `AssertSqlSafe`. |
+| ⛔ | TelescopeTags |  | Laravel Rust has no Telescope. |
 
 ## Resource syncing
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ⬜ | Syncable / SyncMaster / pivots / eventos | P3 | Módulo completo, sin empezar. |
+| ⬜ | Syncable / SyncMaster / pivots / events | P3 | A whole module, not started. |
 
-## Eventos
+## Events
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | TenancyInitialized / TenancyEnded / TenantCreated / TenantDeleted |  | Disparados por `Tenancy::run` y `Tenants::*`. |
-| ⬜ | Resto (~40): Bootstrapping/Bootstrapped, Creating*/Saved*/Updating* de Tenant y Domain, Database*, Pending*, Maintenance*, Storage* | P2 | Los de Domain y los `*ing` son los que más se usan para hooks. |
-| ✅ | Listeners (BootstrapTenancy, RevertToCentralContext, UseTenantConnection...) |  | Innecesarios: el scope hace ese trabajo. |
+| ✅ | TenancyInitialized / TenancyEnded / TenantCreated / TenantDeleted |  | Dispatched by `Tenancy::run` and `Tenants::*`. |
+| ⬜ | The rest (~40): Bootstrapping/Bootstrapped, Creating*/Saved*/Updating* for Tenant and Domain, Database*, Pending*, Maintenance*, Storage* | P2 | The Domain events and the `*ing` ones are the most used for hooks. |
+| ✅ | Listeners (BootstrapTenancy, RevertToCentralContext, UseTenantConnection...) |  | Not needed: the scope does that work. |
 
-## Errores
+## Errors
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | Excepciones tipadas (TenantCouldNotBeIdentified*, TenancyNotInitialized, TenantIsPending, DomainOccupied...) | P2 | Solo `Error::InvalidId` y `TenantExists`; las demás fallas son un 404 genérico. |
+| 🟡 | Typed exceptions (TenantCouldNotBeIdentified*, TenancyNotInitialized, TenantIsPending, DomainOccupied...) | P2 | Only `Error::InvalidId`, `TenantExists` and `EmptyDomain`; every other failure is a generic 404. |
 
-## Proyecto
+## Project
 
-| | PHP | Prio | Notas |
+| | PHP | Prio | Notes |
 |---|---|---|---|
-| ✅ | Suite en 3 backends (SQLite, MySQL 8.4, PostgreSQL 17) |  | `TENANCY_TEST_DB=mysql|postgres`; Quay `tenancy-mysql` (33081) y `tenancy-postgres` (33082), `docker-compose.yml`. |
-| 🟡 | Stack de tests en debug (`RUST_MIN_STACK`) | P3 | Con el driver de Postgres, los futures de laravel-rust en debug desbordan los 2 MiB del hilo de test. `.cargo/config.toml` fija 8 MiB; los usuarios del paquete podrían toparse con lo mismo en sus tests. |
-| 🟡 | `refresh_database()` no sirve con DDL en MySQL | P3 | Mantiene una transacción por conexión y MySQL la confirma al hacer DDL (migraciones de tenant fallaban con *unexpected connection status*). En MySQL los tests crean su base central y no usan refresh. Vale reportarlo al framework. |
-| ✅ | git init + LICENSE.md (MIT, con el crédito a archtechx/tenancy) |  | Repo inicializado en `main`, sin commits todavía. El titular del copyright es un placeholder (`tenancy-rust contributors`). |
-| ⛔ | CI en GitHub Actions |  | Descartado por decisión del proyecto: las pruebas se corren en local contra Quay (`tenancy-mysql`, `tenancy-postgres`). |
-| ⬜ | Doctest de lib.rs (hoy `ignore`) | P2 |  |
-| 🟡 | Re-export de `Migrator` en laravel-rust | P2 | Hoy dependemos del crate interno `laravel-rust-database =0.1.0`. Pedir el re-export upstream. |
-| 🟡 | Pin `laravel-rust =0.1.0` (exigido por spatie-laravel-package-tools 0.1.1) | P3 | El framework ya va en 0.1.3. |
-| 🟡 | Conexión `central` obligatoria por nombre | P3 | Limitación de `#[model(connection = "...")]`: solo acepta literales. |
+| ✅ | Test suite on 3 backends (SQLite, MySQL 8.4, PostgreSQL 17) |  | `TENANCY_TEST_DB=mysql|postgres`; Quay `tenancy-mysql` (33081) and `tenancy-postgres` (33082), `docker-compose.yml`. |
+| ✅ | git init + LICENSE.md (MIT, crediting archtechx/tenancy) |  | Repository on `main` with the initial commit. The copyright holder is a placeholder (`tenancy-rust contributors`). |
+| ⛔ | CI on GitHub Actions |  | Dropped by project decision: tests run locally against Quay (`tenancy-mysql`, `tenancy-postgres`). |
+| ✅ | Language |  | Everything in the repository (code, comments, messages, docs) is in English. |
+| ⬜ | Doctest in lib.rs (currently `ignore`) | P2 |  |
+| 🟡 | Re-export `Migrator` in laravel-rust | P2 | We depend on the internal crate `laravel-rust-database =0.1.0` today. Ask upstream for the re-export. |
+| 🟡 | Pin `laravel-rust =0.1.0` (required by spatie-laravel-package-tools 0.1.1) | P3 | The framework is already at 0.1.3. |
+| 🟡 | Debug test stack (`RUST_MIN_STACK`) | P3 | With the PostgreSQL driver, laravel-rust's debug futures overflow the 2 MiB test thread. `.cargo/config.toml` sets 8 MiB; users of the package may hit the same in their own tests. |
+| 🟡 | `refresh_database()` does not work with DDL on MySQL | P3 | It keeps one transaction per connection and MySQL commits it on DDL (tenant migrations failed with *unexpected connection status*). On MySQL/PostgreSQL the tests create their own central database and skip refresh. Worth reporting to the framework. |
+| 🟡 | Mandatory `central` connection by name | P3 | Limitation of `#[model(connection = "...")]`: it only accepts literals. |

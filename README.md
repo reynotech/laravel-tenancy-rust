@@ -13,9 +13,9 @@ TENANCY_TEST_DB=mysql    cargo test --features sqlite,mysql
 TENANCY_TEST_DB=postgres cargo test --features sqlite,postgres
 ```
 
-All three backends run the same 32 tests. On MySQL and PostgreSQL each test gets its own central and tenant databases;
+All three backends run the same 52 tests. On MySQL and PostgreSQL each test gets its own central and tenant databases;
 leftovers from earlier runs are dropped when a test binary starts.
 
 ## Port status
 
-Ver [PORT_BACKLOG.md](PORT_BACKLOG.md): qué se porta del paquete PHP, qué no y en qué orden.
+See [PORT_BACKLOG.md](PORT_BACKLOG.md): what is ported from the PHP package, what is not, and in what order.

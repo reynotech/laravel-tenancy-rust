@@ -12,9 +12,11 @@
 //!     })
 //! ```
 
+mod cache;
 mod commands;
 mod config;
 mod events;
+mod filesystem;
 mod install;
 mod middleware;
 mod models;
@@ -24,9 +26,11 @@ mod resolvers;
 mod tenancy;
 mod tenants;
 
+pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{TenantsCreate, TenantsList, TenantsMigrate};
 pub use config::{CENTRAL_CONNECTION, TenancyConfig};
 pub use events::{TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted};
+pub use filesystem::TenantDisk;
 pub use laravel::Result;
 pub use middleware::{
     initialize_by_domain, initialize_by_subdomain, prevent_access_from_central_domains,

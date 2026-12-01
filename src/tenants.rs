@@ -17,6 +17,8 @@ pub enum Error {
     TenantExists(String),
     #[error("a domain cannot be empty")]
     EmptyDomain,
+    #[error("path `{0}` would leave the tenant's storage directory")]
+    InvalidPath(String),
 }
 
 /// Ids end up inside `CREATE DATABASE`, which cannot be parameterised.
@@ -94,6 +96,7 @@ impl Tenants {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
 
         Tenancy::forget_connection(&config, id);
+        Self::delete_storage(&config, id).await?;
         Self::drop_database(&config, id).await?;
         Tenancy::central(async {
             Domain::query()
@@ -109,6 +112,20 @@ impl Tenants {
         .await?;
 
         laravel::event::dispatch(TenantDeleted(id.to_owned())).await
+    }
+
+    /// Delete `tenants/<id>/` on the configured storage disk, if there is one (`DeleteTenantStorage`).
+    pub async fn delete_storage(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
+        assert_safe(id)?;
+        let Some(name) = &config.storage_disk else {
+            return Ok(());
+        };
+        let disk = laravel::storage::disk(name)?;
+        let root = crate::TenantDisk::root_of(id);
+        if disk.directory_exists(&root).await? {
+            disk.delete_directory(&root).await?;
+        }
+        Ok(())
     }
 
     /// `CREATE DATABASE`. SQLite creates its file on first connect, so there is nothing to do.
