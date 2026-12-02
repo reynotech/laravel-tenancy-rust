@@ -30,6 +30,15 @@ pub const PROVISIONING_KEY: &str = "tenancy_provisioning";
 /// Present in a tenant's `data` from `Tenants::delete_queued` until the job has removed it.
 pub const DELETING_KEY: &str = "tenancy_deleting";
 
+/// Entries of `data` named `tenancy_config_<name>` hold a tenant's configuration overrides,
+/// encrypted (`Tenants::set_config`). The generic setters refuse them too.
+pub(crate) const CONFIG_PREFIX: &str = "tenancy_config_";
+
+/// Whether `key` is one the generic setters refuse.
+pub(crate) fn is_reserved(key: &str) -> bool {
+    RESERVED_KEYS.contains(&key) || key.starts_with(CONFIG_PREFIX)
+}
+
 /// Entries of `data` that the generic setters refuse: each has a method of its own.
 const RESERVED_KEYS: [&str; 5] = [
     DATABASE_NAME_KEY,
@@ -272,6 +281,9 @@ impl Tenants {
             if new.data.contains_key(*reserved) {
                 return Err(Error::ReservedDataKey((*reserved).to_owned()).into());
             }
+        }
+        if let Some(key) = new.data.keys().find(|key| key.starts_with(CONFIG_PREFIX)) {
+            return Err(Error::ReservedDataKey(key.clone()).into());
         }
         if new.queued && new.pending {
             return Err(Error::CannotCombine("`queued`", "`pending`").into());
@@ -738,7 +750,7 @@ impl Tenants {
     /// same tenant can overwrite each other's change. `tenancy_db_name` and `maintenance_mode`
     /// have dedicated methods and are refused here: changing them would repoint or stop a tenant.
     pub async fn set(id: &str, key: &str, value: impl Serialize) -> laravel::Result<()> {
-        if RESERVED_KEYS.contains(&key) {
+        if is_reserved(key) {
             return Err(Error::ReservedDataKey(key.to_owned()).into());
         }
         let value =
@@ -751,7 +763,7 @@ impl Tenants {
 
     /// Remove an entry of a tenant's `data`.
     pub async fn forget(id: &str, key: &str) -> laravel::Result<()> {
-        if RESERVED_KEYS.contains(&key) {
+        if is_reserved(key) {
             return Err(Error::ReservedDataKey(key.to_owned()).into());
         }
         Self::edit_data(id, |data| {
@@ -760,7 +772,7 @@ impl Tenants {
         .await
     }
 
-    async fn edit_data(
+    pub(crate) async fn edit_data(
         id: &str,
         change: impl FnOnce(&mut Map<String, Value>),
     ) -> laravel::Result<()> {

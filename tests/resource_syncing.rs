@@ -53,7 +53,18 @@ fn sync() -> ResourceSync<CentralMember, Member> {
 }
 
 fn register(app: &mut laravel::container::Registrar) {
-    sync().register(app);
+    register_with(app, sync());
+}
+
+fn register_queued(app: &mut laravel::container::Registrar) {
+    register_with(app, sync().queued());
+}
+
+fn register_with(
+    app: &mut laravel::container::Registrar,
+    sync: ResourceSync<CentralMember, Member>,
+) {
+    sync.register(app);
     app.events()
         .listen_at_dispatch(|event: Event<Updated<CentralMember>>| {
             let gid = event.model.global_id.clone();
@@ -888,4 +899,184 @@ async fn a_bulk_write_in_a_tenant_is_resynced_from_that_tenant(app: Application)
     // Outside a tenant scope there is nothing to push from.
     let error = sync().resync_from_tenant(&row).await.unwrap_err();
     assert!(error.to_string().contains("tenant scope"), "{error}");
+}
+
+// ---- queued syncing
+
+fn queued_app() -> Application {
+    common::with_resources_and_queue(register_queued).create()
+}
+
+fn queued_on_the_sync_queue() -> Application {
+    common::with_resources(register_queued).create()
+}
+
+async fn work(app: &Application) {
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+}
+
+#[laravel::test(app = queued_app)]
+async fn a_queued_change_reaches_the_copies_when_the_worker_runs(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("qchange");
+    let mut ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    laravel::model::update!(ada {
+        name: "queued rename".to_owned()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        in_tenant("acme", &id).await.unwrap().name,
+        "ada",
+        "not yet: only queued"
+    );
+    work(&app).await;
+    for tenant in ["acme", "beta"] {
+        assert_eq!(
+            in_tenant(tenant, &id).await.unwrap().name,
+            "queued rename",
+            "{tenant}"
+        );
+    }
+    assert_eq!(
+        seen(&RESOURCE_EVENTS, &format!("synced:acme:{id}")),
+        2,
+        "attach, then the job"
+    );
+}
+
+#[laravel::test(app = queued_app)]
+async fn a_tenants_change_reaches_central_at_once_and_the_others_through_the_queue(
+    app: Application,
+) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("qtenant");
+    let ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    rename_in_tenant("acme", &id, "from acme").await;
+
+    assert_eq!(
+        central(&id).await.unwrap().name,
+        "from acme",
+        "central is inside the write"
+    );
+    assert_eq!(
+        in_tenant("beta", &id).await.unwrap().name,
+        "ada",
+        "beta waits for the worker"
+    );
+    work(&app).await;
+    assert_eq!(in_tenant("beta", &id).await.unwrap().name, "from acme");
+    assert_eq!(in_tenant("acme", &id).await.unwrap().name, "from acme");
+}
+
+#[laravel::test(app = queued_app)]
+async fn a_queued_delete_removes_each_copy_and_its_mapping_in_the_worker(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("qdelete");
+    let ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    ada.delete().await.unwrap();
+
+    assert!(in_tenant("acme", &id).await.is_some(), "not yet");
+    assert_eq!(mappings(&id).await, ["acme", "beta"]);
+    work(&app).await;
+    assert!(in_tenant("acme", &id).await.is_none());
+    assert!(in_tenant("beta", &id).await.is_none());
+    assert!(mappings(&id).await.is_empty());
+}
+
+#[laravel::test(app = queued_app)]
+async fn a_broken_tenant_fails_its_own_job_and_nobody_elses(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "broken", "zeta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("qbroken");
+    let mut ada = new_central(&id, "ada").await;
+    for tenant in ["acme", "broken", "zeta"] {
+        sync().attach(&ada, tenant).await.unwrap();
+    }
+    Tenancy::run_for("broken", async {
+        db::query!("DROP TABLE members").statement().await.unwrap();
+    })
+    .await
+    .unwrap();
+
+    // Unlike the inline sync, the writer is not told: the failure belongs to the broken tenant's job.
+    laravel::model::update!(ada {
+        name: "queued".to_owned()
+    })
+    .await
+    .expect("the write succeeds");
+    for _ in 0..4 {
+        app.command("queue:work --stop-when-empty").await;
+    }
+
+    assert_eq!(in_tenant("acme", &id).await.unwrap().name, "queued");
+    assert_eq!(in_tenant("zeta", &id).await.unwrap().name, "queued");
+}
+
+#[laravel::test(app = queued_app)]
+async fn a_job_for_a_row_that_is_gone_does_nothing_and_the_delete_still_cleans_up(
+    app: Application,
+) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &[]).await.unwrap();
+    let id = gid("qgone");
+    let mut ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+
+    laravel::model::update!(ada {
+        name: "renamed".to_owned()
+    })
+    .await
+    .unwrap();
+    ada.delete().await.unwrap();
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful()
+        .assert_error_output_missing("failed");
+
+    assert!(
+        in_tenant("acme", &id).await.is_none(),
+        "the copy is gone, not rewritten"
+    );
+    assert!(mappings(&id).await.is_empty());
+}
+
+#[laravel::test(app = queued_on_the_sync_queue)]
+async fn on_the_sync_queue_a_queued_resource_is_immediate(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &[]).await.unwrap();
+    let id = gid("qsync");
+    let mut ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+
+    laravel::model::update!(ada {
+        name: "at once".to_owned()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(in_tenant("acme", &id).await.unwrap().name, "at once");
 }

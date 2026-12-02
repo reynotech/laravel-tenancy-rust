@@ -33,7 +33,9 @@ use crate::tenancy::Tenancy;
 use laravel::db::{self, Value, Values, col};
 use laravel::event::Event;
 use laravel::model::{Created, Deleted, Model, Updated};
+use laravel::queue::{Queueable, job};
 use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -64,6 +66,7 @@ struct Spec {
     tenant_defaults: Vec<(String, Value<'static>)>,
     central: Side,
     tenant: Side,
+    queued: bool,
 }
 
 /// What the sync needs to know about one of the two tables.
@@ -117,6 +120,7 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
                 tenant_defaults: Vec::new(),
                 central: Side::of::<C>(),
                 tenant: Side::of::<T>(),
+                queued: false,
             }),
             models: PhantomData,
         }
@@ -178,6 +182,19 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
         self.edit(|spec| spec.central_defaults.push((column.into(), value.into())))
     }
 
+    /// Spread changes to the tenants with queued jobs, one per tenant, instead of inside the write
+    /// that caused them. The write returns as soon as the jobs are queued; a tenant that is slow or
+    /// broken delays or fails only its own job (three tries), never the writer or the other
+    /// tenants. The cost is that copies catch up when a worker runs, and that errors are not
+    /// returned to the writer. A tenant's own change still reaches the central row inside the write.
+    ///
+    /// Queued syncing needs a text global id (the job carries it as text), a worker, and a queue
+    /// pinned to a central connection. With the `sync` queue it is simply immediate.
+    #[must_use]
+    pub fn queued(self) -> Self {
+        self.edit(|spec| spec.queued = true)
+    }
+
     /// Check the description against the two models.
     fn validate(&self) -> Result<(), String> {
         let spec = &self.spec;
@@ -221,6 +238,16 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
     pub fn register(self, app: &mut laravel::container::Registrar) {
         if let Err(problem) = self.validate() {
             panic!("tenancy: resource `{}`: {problem}", self.spec.resource);
+        }
+
+        if self.spec.queued {
+            RUNNERS
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    self.spec.resource.clone(),
+                    Arc::new(self.clone()) as Arc<dyn Runner>,
+                );
         }
 
         let sync = self.clone();
@@ -380,13 +407,22 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
         let tenants = self.mapped_tenants(&id).await?;
         let mut first_error = None;
         for tenant in &tenants {
-            if let Err(error) = self.delete_in_tenant(tenant, &id).await {
+            // Queued: each job deletes the copy and forgets that tenant's mapping.
+            let outcome = if self.spec.queued {
+                self.queue_job(tenant, &id, true).await
+            } else {
+                self.delete_in_tenant(tenant, &id).await
+            };
+            if let Err(error) = outcome {
                 first_error.get_or_insert(error);
             }
         }
         if let Some(error) = first_error {
             // Keep the mappings: the copies that survive still need to be found to retry.
             return Err(error);
+        }
+        if self.spec.queued {
+            return Ok(());
         }
         self.unmap(None, &id).await
     }
@@ -412,10 +448,13 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
     ) -> laravel::Result<()> {
         let mut first_error = None;
         for tenant in tenants {
-            if let Err(error) = self
-                .write_in_tenant(tenant, id, source, &self.spec.tenant_defaults)
-                .await
-            {
+            let outcome = if self.spec.queued {
+                self.queue_job(tenant, id, false).await
+            } else {
+                self.write_in_tenant(tenant, id, source, &self.spec.tenant_defaults)
+                    .await
+            };
+            if let Err(error) = outcome {
                 tracing::error!(tenant = tenant.as_str(), resource = self.spec.resource.as_str(), %error, "could not sync a resource into a tenant");
                 first_error.get_or_insert(error);
             }
@@ -524,6 +563,27 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
         (update, create)
     }
 
+    // --- Queued syncing
+
+    /// Queue the job that brings one tenant's copy in line (or deletes it).
+    async fn queue_job(&self, tenant: &str, id: &GlobalId, delete: bool) -> laravel::Result<()> {
+        if !matches!(id.value, Value::Text(Some(_))) {
+            return Err(laravel::Error::msg(format!(
+                "resource syncing: `{}` is queued, which needs a text global id",
+                self.spec.resource
+            )));
+        }
+        SyncResource {
+            resource: self.spec.resource.clone(),
+            global_id: id.text.clone(),
+            tenant: tenant.to_owned(),
+            delete,
+        }
+        .dispatch()
+        .await
+        .map(|_| ())
+    }
+
     // --- The mapping table -------------------------------------------------------------------
 
     async fn mapped_tenants(&self, id: &GlobalId) -> laravel::Result<Vec<String>> {
@@ -630,3 +690,99 @@ pub fn generate_global_id() -> String {
         .generate()
         .unwrap_or_else(|| laravel::str::uuid7().to_string())
 }
+
+// ---- the queued half
+
+/// One queued step of a [`ResourceSync::queued`] resource: bring one tenant's copy in line with the
+/// central row (read again when the job runs, so a retry never writes stale values), or delete it.
+#[derive(Queueable, Serialize, Deserialize)]
+pub struct SyncResource {
+    pub resource: String,
+    pub global_id: String,
+    pub tenant: String,
+    pub delete: bool,
+}
+
+#[job(tries = 3)]
+impl SyncResource {
+    async fn handle(self) -> laravel::Result<()> {
+        // The context of the dispatch carries the tenant that made the change. The step names its
+        // own tenant, so it starts from the central context.
+        laravel::context::forget(Tenancy::CONTEXT_KEY);
+        let runner = RUNNERS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&self.resource)
+            .cloned()
+            .ok_or_else(|| {
+                laravel::Error::msg(format!(
+                    "resource syncing: no queued resource `{}` is registered in this process",
+                    self.resource
+                ))
+            })?;
+        if self.delete {
+            runner.delete_in_tenant(&self.tenant, &self.global_id).await
+        } else {
+            runner.copy_to_tenant(&self.tenant, &self.global_id).await
+        }
+    }
+}
+
+/// What a worker needs from a resource, without knowing its models.
+trait Runner: Send + Sync + 'static {
+    fn copy_to_tenant<'a>(
+        &'a self,
+        tenant: &'a str,
+        global_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, laravel::Result<()>>;
+
+    fn delete_in_tenant<'a>(
+        &'a self,
+        tenant: &'a str,
+        global_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, laravel::Result<()>>;
+}
+
+impl<C: Model, T: Model> Runner for ResourceSync<C, T> {
+    fn copy_to_tenant<'a>(
+        &'a self,
+        tenant: &'a str,
+        global_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, laravel::Result<()>> {
+        Box::pin(async move {
+            let spec = &self.spec;
+            let central: Option<C> = db::table(spec.central.table)
+                .connection(CENTRAL_CONNECTION)
+                .filter(col(spec.global_id.as_str()).eq(global_id.to_owned()))
+                .first()
+                .await?;
+            // Deleted since the job was queued: there is nothing to copy.
+            let Some(central) = central else {
+                return Ok(());
+            };
+            let id = global_id_of(&central, &spec.global_id)?;
+            self.write_in_tenant(tenant, &id, &central, &spec.tenant_defaults)
+                .await
+        })
+    }
+
+    fn delete_in_tenant<'a>(
+        &'a self,
+        tenant: &'a str,
+        global_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, laravel::Result<()>> {
+        Box::pin(async move {
+            let id = GlobalId {
+                text: global_id.to_owned(),
+                value: Value::Text(Some(std::borrow::Cow::Owned(global_id.to_owned()))),
+            };
+            ResourceSync::delete_in_tenant(self, tenant, &id).await?;
+            self.unmap(Some(tenant), &id).await
+        })
+    }
+}
+
+/// The queued resources of this process, by name.
+static RUNNERS: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<String, Arc<dyn Runner>>>,
+> = std::sync::LazyLock::new(Default::default);

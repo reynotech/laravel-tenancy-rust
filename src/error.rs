@@ -73,6 +73,12 @@ pub enum Error {
     #[error("cannot link tenant files: {0}")]
     #[status(500)]
     StorageLink(String),
+    #[error("a configuration name is 1 to 64 letters, digits or `_`, not `{0}`")]
+    #[status(422)]
+    InvalidConfigName(String),
+    #[error("invalid configuration overrides for {0}")]
+    #[status(422)]
+    InvalidConfigOverrides(String),
     #[error("`ATTACH` is not allowed on a tenant connection")]
     #[status(403)]
     SqliteAttachRefused,

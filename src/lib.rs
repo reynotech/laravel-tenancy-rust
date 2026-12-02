@@ -42,6 +42,7 @@ mod rls;
 mod sqlite_guard;
 mod storage_disks;
 mod tenancy;
+mod tenant_config;
 mod tenants;
 
 pub use assets::tenant_asset;
@@ -82,7 +83,7 @@ pub use redirect::{redirect_to_domain, url_on_domain};
 pub use resolvers::{
     by_tenant_id as resolve_tenant_id, forget_cached as forget_cached_resolutions, normalize_domain,
 };
-pub use resource_syncing::{ResourceSync, generate_global_id};
+pub use resource_syncing::{ResourceSync, SyncResource, generate_global_id};
 pub(crate) use rls::check as rls_check;
 pub use rls::{Rls, RlsReport, RlsTable};
 pub use storage_disks::{

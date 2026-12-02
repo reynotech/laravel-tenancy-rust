@@ -182,6 +182,10 @@ Soft deletes are an ordinary synced column (`deleted_at` in `.columns([..])`): d
 restoring reach every copy, and a real `delete` is the force delete. After a bulk write, which the
 framework raises no events for, call `resync_from_central(&row)` or `resync_from_tenant(&row)`.
 
+Add `.queued()` to the description and the spreading to the tenants becomes one queued job per
+tenant: the write returns at once, a broken tenant only fails its own job, and the copies catch up
+when a worker runs (it needs a text global id and a queue pinned to a central connection).
+
 **Single database with row-level security (PostgreSQL).** Instead of a database per tenant, all
 tenants share one database and PostgreSQL filters the rows, so no model needs a scope:
 
@@ -203,6 +207,11 @@ fails instead of returning rows. The role gets no access to `tenants`, `domains`
 without a path to a tenant. Run `tenants:rls` again when you add a table. It does not work behind
 PgBouncer in transaction mode (the tenant is a session setting), and each tenant in use holds a
 small pool (`rls.pool_size`).
+
+**Per-tenant configuration.** `Tenants::set_config("acme", "paypal", json!({"api_key": "..."}))`
+stores overrides for a section, encrypted, and `Tenancy::config::<Paypal>("paypal")` returns your
+section with the current tenant's values laid over it (nested fields included). The section is one of
+your own, `Serialize` and `Deserialize`; an override of a field it does not have is an error.
 
 **Events.** `CreatingTenant`, `TenantCreated`, `CreatingDatabase`, `DatabaseCreated`,
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,

@@ -161,6 +161,13 @@ pub fn with_database_queue(pinned: bool) -> ApplicationBuilder {
     database_queue(with_notes(), pinned, true)
 }
 
+/// [`with_resources`] with a real database queue, for resources that sync through jobs.
+pub fn with_resources_and_queue(
+    register: fn(&mut laravel::container::Registrar),
+) -> ApplicationBuilder {
+    database_queue(with_resources(register), true, true)
+}
+
 /// [`with_database_queue`] over tenants whose migration always fails.
 pub fn with_database_queue_failing() -> ApplicationBuilder {
     database_queue(with_failing_migration(), true, true)

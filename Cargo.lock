@@ -4195,6 +4195,7 @@ name = "tenancy-rust"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "futures-util",
  "laravel-rust",
  "laravel-rust-database",
  "serde",
