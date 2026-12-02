@@ -1,4 +1,4 @@
-# Port backlog: archtechx/tenancy -> laravel-tenancy
+# Port backlog: archtechx/tenancy -> laravel-tenancy-rust
 
 Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tenancy). This file is updated with every change to the port.
 

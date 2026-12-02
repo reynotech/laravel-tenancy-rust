@@ -1,5 +1,5 @@
 [package]
-name = "laravel-tenancy"
+name = "laravel-tenancy-rust"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
@@ -8,12 +8,10 @@ description = "Unofficial multi-tenancy for Laravel for Rust: a database per ten
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/reynotech/laravel-tenancy-rust"
-documentation = "https://docs.rs/laravel-tenancy"
+documentation = "https://docs.rs/laravel-tenancy-rust"
 keywords = ["laravel", "tenancy", "multi-tenant", "saas", "database"]
 categories = ["web-programming", "database"]
 exclude = ["/docker-compose.yml", "/scripts", "/PORT_BACKLOG.md", "/target"]
-# Not published yet: remove this line only when releasing.
-publish = false
 
 [package.metadata.docs.rs]
 features = ["sqlite", "mysql", "postgres", "s3"]

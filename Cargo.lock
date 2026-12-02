@@ -2838,7 +2838,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-tenancy"
+name = "laravel-tenancy-rust"
 version = "0.1.0"
 dependencies = [
  "clap",
