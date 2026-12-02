@@ -94,3 +94,10 @@ pub struct ResourceSynced {
     pub global_id: String,
     pub tenant_id: Option<String>,
 }
+
+/// A queued tenant (`NewTenant::queued`) could not be provisioned and was deleted again.
+#[derive(Clone, Debug)]
+pub struct TenantProvisioningFailed {
+    pub tenant_id: String,
+    pub message: String,
+}

@@ -34,6 +34,14 @@ impl Tenant {
             })
     }
 
+    /// Whether the tenant's database is still being made by a queued job (`NewTenant::queued`).
+    pub fn is_provisioning(&self) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| data.0.get(crate::tenants::PROVISIONING_KEY))
+            .is_some_and(|value| !value.is_null())
+    }
+
     /// Whether the tenant is still in the pending pool.
     pub fn is_pending(&self) -> bool {
         self.pending_since.is_some()

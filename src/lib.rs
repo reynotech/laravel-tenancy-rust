@@ -31,6 +31,7 @@ mod links;
 mod middleware;
 mod models;
 mod provider;
+mod provisioning;
 mod queue;
 mod redirect;
 mod resolvers;
@@ -58,7 +59,7 @@ pub use events::{
     DatabaseSeeded, DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated,
     PendingTenantPulled, ResourceAttached, ResourceDetached, ResourceSynced, StorageDiskFailed,
     TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted, TenantMaintenanceModeDisabled,
-    TenantMaintenanceModeEnabled,
+    TenantMaintenanceModeEnabled, TenantProvisioningFailed,
 };
 pub use filesystem::TenantDisk;
 pub use impersonation::{Claim, Impersonation, ImpersonationToken};
@@ -73,6 +74,7 @@ pub use middleware::{
 };
 pub use models::{Domain, Tenant};
 pub use provider::service_provider;
+pub use provisioning::ProvisionTenant;
 pub use queue::tenant_scoped;
 pub use redirect::{redirect_to_domain, url_on_domain};
 pub use resolvers::{
@@ -87,5 +89,5 @@ pub use storage_disks::{
 pub use tenancy::Tenancy;
 pub use tenants::{
     DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DatabaseCredentials, MAINTENANCE_KEY, NewTenant,
-    Tenants,
+    PROVISIONING_KEY, Tenants,
 };

@@ -99,6 +99,12 @@ pub enum Error {
     #[error("tenant `{0}` is still in the pending pool")]
     #[status(404)]
     TenantIsPending(String),
+    #[error("tenant `{0}` is still being set up")]
+    #[status(503)]
+    TenantIsProvisioning(String),
+    #[error("{0} cannot be combined with {1}")]
+    #[status(422)]
+    CannotCombine(&'static str, &'static str),
     #[error("`{0}` is a central domain, tenants are not served from it")]
     #[status(404)]
     CentralDomain(String),
@@ -117,6 +123,7 @@ impl Error {
                 | Self::NotASubdomain(_)
                 | Self::TenantNotFound(_)
                 | Self::TenantIsPending(_)
+                | Self::TenantIsProvisioning(_)
                 | Self::MissingTenantIdentifier
                 | Self::CentralDomain(_)
                 | Self::NotACentralDomain(_)

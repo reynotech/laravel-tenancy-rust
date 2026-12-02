@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (101 entries):** ✅ 62 · 🟡 19 · ⬜ 12 · ⛔ 8
+**Summary (102 entries):** ✅ 63 · 🟡 19 · ⬜ 12 · ⛔ 8
 
-Tests: 285 tests (maintenance bypass, storage links, tenant-aware commands, RLS on PostgreSQL, resource syncing, boot checks, SQLite `ATTACH`, a real queue worker, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 296 tests (queued provisioning, maintenance bypass, storage links, tenant-aware commands, RLS on PostgreSQL, resource syncing, boot checks, SQLite `ATTACH`, a real queue worker, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -93,7 +93,8 @@ Tests: 285 tests (maintenance bypass, storage links, tenant-aware commands, RLS 
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | CreateDatabase / MigrateDatabase / DeleteDatabase / DeleteDomains | P2 | They exist as inline steps in `Tenants::create/delete`, with rollback. PHP queues them in a pipeline; the queued version and per-event hooks are missing. |
+| ✅ | CreateDatabase / MigrateDatabase / SeedDatabase pipeline (queued) |  | `NewTenant::queued()`: `Tenants::create_with` writes the row and the domains and returns; one queued job (`ProvisionTenant`, `tries = 1`) makes the database, runs the migrations and the seeder, links storage, and then lets the tenant be served and dispatches `TenantCreated`. Meanwhile the tenant answers 503 on its domains and by id (`Error::TenantIsProvisioning`), and bulk helpers and `tenants:migrate` skip it. A failing step deletes the tenant again and dispatches `TenantProvisioningFailed`. Running the job twice, or for a deleted tenant, does nothing. A domain that is taken, or a queue that cannot take the job, is refused at the call with nothing left behind. With the `sync` queue it is simply immediate. `tenants:create --queue`. Tested with a real worker. `queued` cannot be combined with `pending`. |
+| 🟡 | DeleteDatabase / DeleteDomains as queued jobs | P3 | Deletion is still done in line by `Tenants::delete`, with its `Deleting*`/`*Deleted` events. A queued delete is not built. |
 | ✅ | SeedDatabase |  | `Tenants::seed(id, name)` runs an application seeder inside the tenant scope (a seeder that finds itself outside one can tell); `TenancyConfig::tenant_seeder` and `seed_on_create`; emits `DatabaseSeeded`. Package providers cannot add seeders (framework limit), so the tenant seeders are the application's own, registered with `with_seeders`. |
 | ✅ | DeleteTenantStorage |  | `Tenants::delete` removes `tenants/<id>/` on `TenancyConfig::storage_disk` (env `TENANCY_STORAGE_DISK`); a no-op when it is unset. Tested: removes only that tenant. |
 | ✅ | Storage: CreateStorageSymlinks / RemoveStorageSymlinks |  | `StorageLinks::link / unlink`, run by `Tenants::create` and `delete` when `tenant_link_dir` is set: `<dir>/<id>` points at `<local disk>/tenants/<id>/<tenant_link_subdir>` (default `public`), so only that folder is exposed. The disk must be local. A real file or folder where the link goes is never replaced or removed, and does not stop a delete. |

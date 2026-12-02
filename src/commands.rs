@@ -18,7 +18,12 @@ impl TenantsOption {
     /// exist is an error, so a typo never silently does nothing.
     pub async fn selected(&self) -> laravel::Result<Vec<Tenant>> {
         if self.tenants.is_empty() {
-            return Tenants::all().await;
+            // A tenant whose database is still being made has nothing to act on yet.
+            return Ok(Tenants::all()
+                .await?
+                .into_iter()
+                .filter(|tenant| !tenant.is_provisioning())
+                .collect());
         }
         let mut selected = Vec::with_capacity(self.tenants.len());
         for id in &self.tenants {
@@ -80,6 +85,9 @@ impl Command for TenantsList {
             if tenant.is_pending() {
                 parts.push("(pending)".to_owned());
             }
+            if tenant.is_provisioning() {
+                parts.push("(provisioning)".to_owned());
+            }
             console.line(parts.join("  "));
         }
         Ok(0)
@@ -97,6 +105,9 @@ pub struct TenantsCreate {
     /// Domains to attach to the tenant.
     #[arg(long = "domain")]
     domains: Vec<String>,
+    /// Make the database in a queued job and return at once.
+    #[arg(long)]
+    queue: bool,
 }
 
 impl Command for TenantsCreate {
@@ -105,8 +116,15 @@ impl Command for TenantsCreate {
         if let Some(id) = self.id {
             new = new.id(id);
         }
+        if self.queue {
+            new = new.queued();
+        }
         let tenant = Tenants::create_with(new).await?;
-        console.info(format!("Tenant `{}` created.", tenant.id));
+        if self.queue {
+            console.info(format!("Tenant `{}` queued.", tenant.id));
+        } else {
+            console.info(format!("Tenant `{}` created.", tenant.id));
+        }
         Ok(0)
     }
 }

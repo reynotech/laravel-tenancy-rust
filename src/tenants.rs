@@ -1,5 +1,6 @@
 //! Tenant lifecycle. PHP runs `CreateDatabase` -> `MigrateDatabase` -> `SeedDatabase` as queued
-//! jobs from a pipeline; here they are plain async steps you can also call from your own job.
+//! jobs from a pipeline; here they are plain async steps, run in line or, for a
+//! `NewTenant::queued` tenant, by one queued job (`ProvisionTenant`).
 
 use crate::Error;
 use crate::config::{CENTRAL_CONNECTION, TenancyConfig};
@@ -7,6 +8,7 @@ use crate::events::{
     CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
     DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated, PendingTenantPulled,
     TenantCreated, TenantDeleted, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+    TenantProvisioningFailed,
 };
 use crate::models::{Domain, Tenant};
 use crate::tenancy::Tenancy;
@@ -22,6 +24,17 @@ use serde_json::{Map, Value};
 pub const DATABASE_NAME_KEY: &str = "tenancy_db_name";
 /// Key of the `data` entry that marks a tenant as down for maintenance.
 pub const MAINTENANCE_KEY: &str = "maintenance_mode";
+/// Present in a tenant's `data` while its database is being made by a queued job
+/// (`NewTenant::queued`); removed when the job is done.
+pub const PROVISIONING_KEY: &str = "tenancy_provisioning";
+
+/// Entries of `data` that the generic setters refuse: each has a method of its own.
+const RESERVED_KEYS: [&str; 4] = [
+    DATABASE_NAME_KEY,
+    MAINTENANCE_KEY,
+    DATABASE_CREDENTIALS_KEY,
+    PROVISIONING_KEY,
+];
 
 /// Key of the `data` entry that holds a tenant's database role, encrypted.
 pub const DATABASE_CREDENTIALS_KEY: &str = "tenancy_db_credentials";
@@ -114,6 +127,7 @@ pub struct NewTenant {
     domains: Vec<String>,
     data: Map<String, Value>,
     pending: bool,
+    queued: bool,
 }
 
 impl NewTenant {
@@ -170,6 +184,18 @@ impl NewTenant {
     #[must_use]
     pub fn pending(mut self) -> Self {
         self.pending = true;
+        self
+    }
+
+    /// Make the tenant's database in a queued job instead of during the call: the row and the
+    /// domains are written at once, and `create_with` returns without waiting for the database,
+    /// the migrations or the seeder (the PHP `JobPipeline` with `shouldBeQueued`). Until the job
+    /// is done the tenant answers 503 on its domains and `TenantCreated` is not dispatched. If
+    /// the job fails the tenant is deleted again and `TenantProvisioningFailed` is dispatched.
+    /// The application needs a queue worker (or the `sync` queue, which runs it on the spot).
+    #[must_use]
+    pub fn queued(mut self) -> Self {
+        self.queued = true;
         self
     }
 }
@@ -236,10 +262,19 @@ impl Tenants {
         if config.rls.is_some() && new.data.contains_key(DATABASE_NAME_KEY) {
             return Err(Error::NotInRlsMode("a database name of its own").into());
         }
-        for reserved in [MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY] {
+        for reserved in [MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY, PROVISIONING_KEY] {
             if new.data.contains_key(reserved) {
                 return Err(Error::ReservedDataKey(reserved.to_owned()).into());
             }
+        }
+        if new.queued && new.pending {
+            return Err(Error::CannotCombine("`queued`", "`pending`").into());
+        }
+        if new.queued {
+            new.data.insert(
+                PROVISIONING_KEY.to_owned(),
+                serde_json::json!({ "since": Timestamp::now().to_string() }),
+            );
         }
         if config.database_users {
             Self::check_database_users(&config)?;
@@ -294,13 +329,14 @@ impl Tenants {
                 Ok::<_, laravel::Error>(())
             })
             .await?;
-            Self::create_database(&config, id).await?;
-            Self::migrate(&config, id, |_| {}).await?;
-            if config.seed_on_create {
-                Self::seed(id, config.tenant_seeder.as_deref()).await?;
-            }
-            if crate::links::StorageLinks::enabled() {
-                crate::links::StorageLinks::link(id)?;
+            if new.queued {
+                crate::provisioning::ProvisionTenant {
+                    tenant_id: id.to_owned(),
+                }
+                .dispatch()
+                .await?;
+            } else {
+                Self::provision(id).await?;
             }
             Ok::<_, laravel::Error>(())
         }
@@ -313,11 +349,67 @@ impl Tenants {
             return Err(error);
         }
 
+        if new.queued {
+            // The job announces the tenant when its database is ready.
+            return Ok(tenant);
+        }
         if new.pending {
             laravel::event::dispatch(PendingTenantCreated(tenant.clone())).await?;
         }
         laravel::event::dispatch(TenantCreated(tenant.clone())).await?;
         Ok(tenant)
+    }
+
+    /// The steps that turn a tenant row into a working tenant: its database, its migrations, the
+    /// seeder (with `seed_on_create`) and its storage link. `create_with` runs them in line, or in
+    /// a queued job for a [`NewTenant::queued`] tenant.
+    pub(crate) async fn provision(id: &str) -> laravel::Result<()> {
+        let config = laravel::config::config().section::<TenancyConfig>().clone();
+        Self::create_database(&config, id).await?;
+        Self::migrate(&config, id, |_| {}).await?;
+        if config.seed_on_create {
+            Self::seed(id, config.tenant_seeder.as_deref()).await?;
+        }
+        if crate::links::StorageLinks::enabled() {
+            crate::links::StorageLinks::link(id)?;
+        }
+        Ok(())
+    }
+
+    /// What the queued job does: provision the tenant, then let it be served and announce it. When
+    /// a step fails the tenant is deleted again, `TenantProvisioningFailed` is dispatched and the
+    /// error is returned. Running it for a tenant that is gone, or that is not provisioning, does
+    /// nothing, so a job that is delivered twice is harmless.
+    pub async fn finish_provisioning(id: &str) -> laravel::Result<()> {
+        let Some(tenant) = Self::find(id).await? else {
+            return Ok(());
+        };
+        if !tenant.is_provisioning() {
+            return Ok(());
+        }
+        let outcome = async {
+            Self::provision(id).await?;
+            Self::edit_data(id, |data| {
+                data.remove(PROVISIONING_KEY);
+            })
+            .await
+        }
+        .await;
+        if let Err(error) = outcome {
+            if let Err(cleanup) = Self::delete(id).await {
+                tracing::error!(tenant = id, %cleanup, "could not clean up a tenant that failed to provision");
+            }
+            laravel::event::dispatch(TenantProvisioningFailed {
+                tenant_id: id.to_owned(),
+                message: error.to_string(),
+            })
+            .await?;
+            return Err(error);
+        }
+        let tenant = Self::find(id)
+            .await?
+            .ok_or_else(|| Error::NoSuchTenant(id.to_owned()))?;
+        laravel::event::dispatch(TenantCreated(tenant)).await
     }
 
     /// `database_users` needs a server database and a URL with room for the role.
@@ -591,7 +683,7 @@ impl Tenants {
         let tenants = Self::all()
             .await?
             .into_iter()
-            .filter(|tenant| !tenant.is_pending())
+            .filter(|tenant| !tenant.is_pending() && !tenant.is_provisioning())
             .collect();
         Self::run_for_each(tenants, work).await
     }
@@ -638,7 +730,7 @@ impl Tenants {
     /// same tenant can overwrite each other's change. `tenancy_db_name` and `maintenance_mode`
     /// have dedicated methods and are refused here: changing them would repoint or stop a tenant.
     pub async fn set(id: &str, key: &str, value: impl Serialize) -> laravel::Result<()> {
-        if [DATABASE_NAME_KEY, MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY].contains(&key) {
+        if RESERVED_KEYS.contains(&key) {
             return Err(Error::ReservedDataKey(key.to_owned()).into());
         }
         let value =
@@ -651,7 +743,7 @@ impl Tenants {
 
     /// Remove an entry of a tenant's `data`.
     pub async fn forget(id: &str, key: &str) -> laravel::Result<()> {
-        if [DATABASE_NAME_KEY, MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY].contains(&key) {
+        if RESERVED_KEYS.contains(&key) {
             return Err(Error::ReservedDataKey(key.to_owned()).into());
         }
         Self::edit_data(id, |data| {

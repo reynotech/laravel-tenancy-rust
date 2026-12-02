@@ -115,11 +115,25 @@ pub async fn by_domain(host: &str) -> laravel::Result<String> {
     let lookup = host.clone();
     cached("domain", &host, async move {
         Tenancy::central(async {
-            Ok(Domain::query()
+            let Some(domain) = Domain::query()
                 .filter(Domain::domain.eq(lookup))
                 .first()
                 .await?
-                .map(|domain| domain.tenant_id))
+            else {
+                return Ok(None);
+            };
+            // A tenant whose database is still being made has its domains already. An error is
+            // not cached, so the domain starts working as soon as the job is done.
+            let tenant = Tenant::query()
+                .filter(Tenant::id.eq(domain.tenant_id.clone()))
+                .first()
+                .await?;
+            match tenant {
+                Some(tenant) if tenant.is_provisioning() => {
+                    Err(Error::TenantIsProvisioning(tenant.id).into())
+                }
+                _ => Ok(Some(domain.tenant_id)),
+            }
         })
         .await
     })
@@ -165,6 +179,9 @@ pub async fn by_tenant_id(id: &str) -> laravel::Result<String> {
             {
                 Some(tenant) if tenant.is_pending() => {
                     Err(Error::TenantIsPending(tenant.id).into())
+                }
+                Some(tenant) if tenant.is_provisioning() => {
+                    Err(Error::TenantIsProvisioning(tenant.id).into())
                 }
                 Some(tenant) => Ok(Some(tenant.id)),
                 None => Ok(None),

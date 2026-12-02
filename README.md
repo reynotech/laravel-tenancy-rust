@@ -105,6 +105,14 @@ tenants created ahead of time and handed out atomically (`create_pending`, `pull
 (`Tenants::seed`, `seed_on_create`), `run_for_each/run_for_all`, domain management
 (`add_domain`, `remove_domain`) and `Tenants::url(id, path)` for jobs and mail that have no request.
 
+**Queued creation.** `Tenants::create_with(NewTenant::new().id("acme").domain("acme.test").queued())`
+returns as soon as the row and the domains are written, and one queued job makes the database,
+runs the migrations and the seeder. Until it is done the tenant answers 503 (on its domain and by
+id), bulk helpers skip it, and `tenants:list` marks it `(provisioning)`; then `TenantCreated` is
+dispatched. If a step fails the tenant is deleted again and `TenantProvisioningFailed` is
+dispatched. It needs a queue worker, pinned to a central connection like any database queue
+(`tenants:create --queue` does the same from the console).
+
 **Cache.** A `tenant` cache driver that wraps any store you configure and namespaces its keys per
 tenant. Flushing inside a tenant forgets only that tenant's keys.
 
@@ -183,7 +191,7 @@ small pool (`rls.pool_size`).
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,
 `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`,
 `TenantMaintenanceModeEnabled/Disabled`, `TenancyInitialized`, `TenancyEnded`,
-`StorageDiskFailed`, `ResourceAttached`, `ResourceDetached`, `ResourceSynced`. A listener that
+`StorageDiskFailed`, `TenantProvisioningFailed`, `ResourceAttached`, `ResourceDetached`, `ResourceSynced`. A listener that
 fails stops the step and the creation rolls back.
 
 ## Commands
