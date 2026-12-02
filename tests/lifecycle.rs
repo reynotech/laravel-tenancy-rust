@@ -622,3 +622,133 @@ async fn tenancy_get_reads_the_current_tenants_data(app: Application) {
     .await
     .unwrap();
 }
+
+#[laravel::test(app = create)]
+async fn a_tenant_knows_the_name_of_its_database(app: Application) {
+    common::prepare(&app).await;
+    let plain = Tenants::create("acme", &[]).await.unwrap();
+    let name = common::unique_name("named");
+    let named = Tenants::create_with(NewTenant::new().id("beta").database_name(name.clone()))
+        .await
+        .unwrap();
+
+    let config = laravel::config::config().section::<TenancyConfig>().clone();
+    assert_eq!(plain.database_name(), config.database_name("acme"));
+    assert_eq!(named.database_name(), name);
+    assert_ne!(named.database_name(), config.database_name("beta"));
+}
+
+// ---- maintenance bypass
+
+#[laravel::test(app = create)]
+async fn a_secret_lets_one_visitor_through_a_tenant_in_maintenance(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+    Tenants::create("beta", &["beta.test"]).await.unwrap();
+    Tenants::down_with_secret("acme", Some(60), Some("open-sesame"))
+        .await
+        .unwrap();
+
+    // Without the secret: 503. A wrong secret: the same.
+    app.get("http://acme.test/whoami").await.assert_status(503);
+    app.get("http://acme.test/whoami?tenancy_bypass=wrong")
+        .await
+        .assert_status(503)
+        .assert_cookie_missing(tenancy::MAINTENANCE_BYPASS_COOKIE);
+
+    // The secret sets a cookie and goes back to the page without it.
+    let visit = app
+        .get("http://acme.test/whoami?tenancy_bypass=open-sesame")
+        .await;
+    visit
+        .assert_redirect_to("/whoami")
+        .assert_cookie_present(tenancy::MAINTENANCE_BYPASS_COOKIE);
+
+    // With that cookie the page opens; without it, still not.
+    app.get("http://acme.test/whoami")
+        .with_cookies_from(&visit)
+        .await
+        .assert_ok()
+        .assert_see("acme");
+    app.get("http://acme.test/whoami").await.assert_status(503);
+    // The cookie is not a pass for another tenant.
+    Tenants::down_with_secret("beta", None, Some("another-secret"))
+        .await
+        .unwrap();
+    app.get("http://beta.test/whoami")
+        .with_cookies_from(&visit)
+        .await
+        .assert_status(503);
+}
+
+#[laravel::test(app = create)]
+async fn the_bypass_ends_with_a_new_secret_and_with_maintenance(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+    Tenants::down_with_secret("acme", None, Some("first-secret"))
+        .await
+        .unwrap();
+    let visit = app
+        .get("http://acme.test/whoami?tenancy_bypass=first-secret")
+        .await;
+
+    // A new `down` with another secret makes the old cookie worthless.
+    Tenants::down_with_secret("acme", None, Some("second-secret"))
+        .await
+        .unwrap();
+    app.get("http://acme.test/whoami")
+        .with_cookies_from(&visit)
+        .await
+        .assert_status(503);
+
+    // Without a secret there is nothing to bypass with.
+    Tenants::down("acme", None).await.unwrap();
+    app.get("http://acme.test/whoami?tenancy_bypass=second-secret")
+        .await
+        .assert_status(503);
+}
+
+#[laravel::test(app = create)]
+async fn a_secret_that_is_not_url_safe_is_refused_and_the_secret_is_not_stored(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+
+    for bad in ["", "has space", "a/b", "q?x", &"x".repeat(129)] {
+        let error = Tenants::down_with_secret("acme", None, Some(bad))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::InvalidMaintenanceSecret)
+            ),
+            "{bad:?}: {error}"
+        );
+    }
+    app.get("http://acme.test/whoami").await.assert_ok();
+
+    Tenants::down_with_secret("acme", None, Some("kept-secret"))
+        .await
+        .unwrap();
+    let tenant = Tenants::find("acme").await.unwrap().unwrap();
+    let stored = tenant.data.unwrap().0.to_string();
+    assert!(
+        !stored.contains("kept-secret"),
+        "only a hash is stored: {stored}"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn the_down_command_takes_a_secret(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+
+    app.command("tenants:down acme --secret cli-secret")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("tenancy_bypass=cli-secret");
+
+    app.get("http://acme.test/whoami?tenancy_bypass=cli-secret")
+        .await
+        .assert_redirect_to("/whoami");
+}

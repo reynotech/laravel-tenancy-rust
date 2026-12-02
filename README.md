@@ -117,6 +117,10 @@ it. Each tenant can also have its own `local` or `s3` disk per purpose (`media`,
 configured in the database, encrypted at rest and validated against path and network escapes
 (`TenantDisk::for_purpose("media")`, `StorageDisk::create_for`, `tenants:storage:verify`).
 
+With `tenant_link_dir` set (and a local `storage_disk`), each tenant also gets a symbolic link
+`<dir>/<id> -> <disk>/tenants/<id>/public`, so a web server can send its public files directly;
+only that folder is exposed (`tenants:link` remakes them).
+
 `tenant_asset` serves a tenant's files over HTTP from its own disk, with the same confinement and no hidden files.
 
 **SQLite hardening.** `ATTACH DATABASE` is refused on tenant connections
@@ -191,14 +195,16 @@ fails stops the step and the creation rolls back.
 | `tenants:migrate [--tenants a,b] [--seed] [--pretend]` | Run the tenant migrations (`--pretend` only lists what would run) |
 | `tenants:migrate-fresh --force [--tenants a,b] [--seed]` | Rebuild tenant databases (destroys their data) |
 | `tenants:seed [--tenants a,b] [--seeder name]` | Run a seeder per tenant |
-| `tenants:down id [--retry s]` / `tenants:up id` | Maintenance mode |
+| `tenants:down id [--retry s] [--secret s]` / `tenants:up id` | Maintenance mode (`?tenancy_bypass=<secret>` lets one visitor through) |
+| `tenants:link [--tenants a,b] [--remove]` | Link each tenant's public files into a public directory |
 | `tenants:pending:create [n]` / `tenants:pending:clear [--older-than-days n]` | The pending pool |
 | `tenants:storage:verify [--tenants a,b]` | Check tenant disks, exit 1 if one fails |
 | `tenants:rls [--pretend]` | Create the row-level security role and policies (single-database mode) |
 | `tenants:impersonation:purge` | Delete expired impersonation tokens |
 | `tenancy:install` | Print the setup steps |
 
-Your own commands can take the same `--tenants` option by flattening `TenantsOption`.
+Your own commands can take the same `--tenants` option by flattening `TenantsOption`, and run
+their work inside each selected tenant with `self.tenants.run_each(|tenant| async move { .. })`.
 
 ## Configuration
 

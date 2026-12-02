@@ -89,6 +89,12 @@ impl DatabaseCredentials {
 }
 
 /// Ids end up inside `CREATE DATABASE`, which cannot be parameterised.
+/// What is stored of a maintenance secret, and what the bypass cookie carries.
+pub(crate) fn maintenance_secret_hash(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(secret.as_bytes()))
+}
+
 pub(crate) fn assert_safe(id: &str) -> laravel::Result<()> {
     let ok = !id.is_empty()
         && id
@@ -292,6 +298,9 @@ impl Tenants {
             Self::migrate(&config, id, |_| {}).await?;
             if config.seed_on_create {
                 Self::seed(id, config.tenant_seeder.as_deref()).await?;
+            }
+            if crate::links::StorageLinks::enabled() {
+                crate::links::StorageLinks::link(id)?;
             }
             Ok::<_, laravel::Error>(())
         }
@@ -672,7 +681,37 @@ impl Tenants {
     /// Put a tenant in maintenance mode (`tenants:down`). Requests through
     /// `check_tenant_for_maintenance_mode` get a 503 until [`up`](Self::up).
     pub async fn down(id: &str, retry_after: Option<u32>) -> laravel::Result<()> {
-        let mode = serde_json::json!({ "since": Timestamp::now().to_string(), "retry_after": retry_after });
+        Self::down_with_secret(id, retry_after, None).await
+    }
+
+    /// [`down`](Self::down), with a secret that lets someone through: visiting a page of the tenant
+    /// with `?tenancy_bypass=<secret>` sets a cookie that bypasses the 503 for the next 12 hours
+    /// (`artisan down --secret`). Only a SHA-256 of the secret is stored. Use a long random
+    /// value: it travels in a URL.
+    pub async fn down_with_secret(
+        id: &str,
+        retry_after: Option<u32>,
+        secret: Option<&str>,
+    ) -> laravel::Result<()> {
+        let secret_hash = match secret {
+            None => None,
+            Some(secret) => {
+                let valid = !secret.is_empty()
+                    && secret.len() <= 128
+                    && secret
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.~".contains(c));
+                if !valid {
+                    return Err(Error::InvalidMaintenanceSecret.into());
+                }
+                Some(maintenance_secret_hash(secret))
+            }
+        };
+        let mode = serde_json::json!({
+            "since": Timestamp::now().to_string(),
+            "retry_after": retry_after,
+            "secret_hash": secret_hash,
+        });
         Self::edit_data(id, |data| {
             data.insert(MAINTENANCE_KEY.to_owned(), mode);
         })
@@ -807,6 +846,12 @@ impl Tenants {
             crate::rls::Rls::delete_rows(id).await?;
         }
         Tenancy::forget_connection(&config, id);
+        if crate::links::StorageLinks::enabled()
+            && let Err(error) = crate::links::StorageLinks::unlink(id)
+        {
+            // Something that is not our link sits there. It stays, and it does not stop the delete.
+            tracing::warn!(tenant = id, %error, "left a storage link in place");
+        }
         Self::delete_storage(&config, id).await?;
         crate::storage_disks::TenantStorage::delete_rows(id).await?;
         Self::drop_database(&config, id).await?;

@@ -30,6 +30,32 @@ impl TenantsOption {
         }
         Ok(selected)
     }
+
+    /// Run `work` once for each selected tenant, inside that tenant's scope (the PHP
+    /// `TenantAwareCommand`). It stops at the first error.
+    ///
+    /// ```ignore
+    /// #[derive(clap::Parser)]
+    /// #[command(name = "reports:build")]
+    /// struct BuildReports {
+    ///     #[command(flatten)]
+    ///     tenants: TenantsOption,
+    /// }
+    ///
+    /// impl Command for BuildReports {
+    ///     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+    ///         self.tenants.run_each(|tenant| async move { build_report(&tenant).await }).await?;
+    ///         Ok(0)
+    ///     }
+    /// }
+    /// ```
+    pub async fn run_each<F, Fut, T>(&self, work: F) -> laravel::Result<Vec<T>>
+    where
+        F: Fn(Tenant) -> Fut,
+        Fut: std::future::Future<Output = laravel::Result<T>>,
+    {
+        Tenants::run_for_each(self.selected().await?, work).await
+    }
 }
 
 #[derive(Debug, clap::Parser)]
@@ -247,12 +273,18 @@ pub struct TenantsDown {
     /// Seconds a client should wait before retrying.
     #[arg(long)]
     retry: Option<u32>,
+    /// Let whoever visits a page with `?tenancy_bypass=<secret>` through, for 12 hours.
+    #[arg(long)]
+    secret: Option<String>,
 }
 
 impl Command for TenantsDown {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
-        Tenants::down(&self.tenant, self.retry).await?;
+        Tenants::down_with_secret(&self.tenant, self.retry, self.secret.as_deref()).await?;
         console.info(format!("Tenant `{}` is down.", self.tenant));
+        if let Some(secret) = &self.secret {
+            console.info(format!("Bypass with `?tenancy_bypass={secret}`."));
+        }
         Ok(0)
     }
 }
@@ -366,6 +398,39 @@ impl Command for TenantsRls {
                     "  {} (through {column} -> {parent}, {} step(s))",
                     table.name, table.depth
                 )),
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// `tenants:link`: make (or with `--remove`, delete) each tenant's storage link.
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "tenants:link",
+    about = "Link each tenant's public files into the public directory"
+)]
+pub struct TenantsLink {
+    #[command(flatten)]
+    tenants: TenantsOption,
+    /// Remove the links instead of making them.
+    #[arg(long)]
+    remove: bool,
+}
+
+impl Command for TenantsLink {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        for tenant in self.tenants.selected().await? {
+            if self.remove {
+                let removed = crate::links::StorageLinks::unlink(&tenant.id)?;
+                console.line(format!(
+                    "  {}: {}",
+                    tenant.id,
+                    if removed { "link removed" } else { "no link" }
+                ));
+            } else {
+                let link = crate::links::StorageLinks::link(&tenant.id)?;
+                console.line(format!("  {}: {}", tenant.id, link.display()));
             }
         }
         Ok(0)

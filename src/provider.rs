@@ -25,6 +25,7 @@ pub fn service_provider() -> impl ServiceProvider {
         .command::<commands::TenantsPendingClear>()
         .command::<commands::TenantsDown>()
         .command::<commands::TenantsRls>()
+        .command::<commands::TenantsLink>()
         .command::<commands::TenantsImpersonationPurge>()
         .command::<commands::TenantsUp>()
         .install_command::<Install>()

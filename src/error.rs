@@ -67,6 +67,12 @@ pub enum Error {
     #[error("tenant `{0}` does not exist")]
     #[status(404)]
     NoSuchTenant(String),
+    #[error("a maintenance secret is 1 to 128 letters, digits, `-`, `_`, `.` or `~`")]
+    #[status(422)]
+    InvalidMaintenanceSecret,
+    #[error("cannot link tenant files: {0}")]
+    #[status(500)]
+    StorageLink(String),
     #[error("`ATTACH` is not allowed on a tenant connection")]
     #[status(403)]
     SqliteAttachRefused,

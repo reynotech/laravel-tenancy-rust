@@ -22,6 +22,18 @@ impl Tenant {
         serde_json::from_value(value).ok()
     }
 
+    /// The name of the database this tenant lives in: its own (`NewTenant::database_name`) or the
+    /// prefix + id + suffix default (`HasDatabase::database()->getName()` in PHP). With row-level
+    /// security there is no database of its own, and this is only the name it would have had.
+    pub fn database_name(&self) -> String {
+        self.get::<String>(crate::tenants::DATABASE_NAME_KEY)
+            .unwrap_or_else(|| {
+                laravel::config::config()
+                    .section::<crate::TenancyConfig>()
+                    .database_name(&self.id)
+            })
+    }
+
     /// Whether the tenant is still in the pending pool.
     pub fn is_pending(&self) -> bool {
         self.pending_since.is_some()

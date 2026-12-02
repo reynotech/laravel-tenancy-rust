@@ -6,6 +6,7 @@ use crate::tenancy::Tenancy;
 use crate::{Error, resolvers};
 use laravel::http::{Next, Request, Response, middleware};
 use laravel::routing::Params;
+use laravel::time::ToSpan;
 use std::collections::HashMap;
 
 fn config() -> TenancyConfig {
@@ -154,9 +155,26 @@ pub async fn prevent_access_from_tenant_domains(
     Ok(next.run(request).await)
 }
 
+/// The cookie that lets a visitor through a maintenance 503 (see `Tenants::down_with_secret`).
+pub const MAINTENANCE_BYPASS_COOKIE: &str = "tenancy_maintenance_bypass";
+
+/// The query parameter that carries the secret: `?tenancy_bypass=<secret>`.
+pub const MAINTENANCE_BYPASS_PARAMETER: &str = "tenancy_bypass";
+
+/// Whether two hashes are equal, without stopping at the first difference.
+fn same_hash(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
 /// `CheckTenantForMaintenanceMode`: answer 503 while the tenant is down (`Tenants::down`), with a
-/// `Retry-After` header when `down` was given a number of seconds. The body is plain text.
-/// Attach it inside an identification middleware, so the tenant is known.
+/// `Retry-After` header when `down` was given a number of seconds. The body is plain text. A tenant
+/// put down with a secret (`Tenants::down_with_secret`) can be reached by visiting any of its pages with `?tenancy_bypass=<secret>`: that
+/// sets a cookie and redirects to the same path, and the cookie bypasses the 503. Attach it inside an
+/// identification middleware, so the tenant is known.
 #[middleware]
 pub async fn check_tenant_for_maintenance_mode(
     request: Request,
@@ -169,6 +187,25 @@ pub async fn check_tenant_for_maintenance_mode(
             .and_then(|data| data.0.get(crate::tenants::MAINTENANCE_KEY))
             .filter(|mode| !mode.is_null())
     {
+        if let Some(hash) = mode.get("secret_hash").and_then(serde_json::Value::as_str) {
+            if request
+                .cookie(MAINTENANCE_BYPASS_COOKIE)
+                .is_some_and(|value| same_hash(&value, hash))
+            {
+                return Ok(next.run(request).await);
+            }
+            if let Some(secret) = query_parameter(&request, MAINTENANCE_BYPASS_PARAMETER)
+                && same_hash(&crate::tenants::maintenance_secret_hash(&secret), hash)
+            {
+                let cookie = laravel::cookie::Cookie::new(MAINTENANCE_BYPASS_COOKIE, hash)
+                    .path("/")
+                    .max_age(12.hours());
+                // Back to the same page without the secret in the address bar.
+                return Ok(Response::new(
+                    laravel::http::Redirect::to(request.path()).with_cookie(cookie),
+                ));
+            }
+        }
         let retry_after = mode.get("retry_after").and_then(serde_json::Value::as_u64);
         let mut response =
             Response::new(Error::TenantInMaintenance(tenant.id).to_string()).with_status(503);
