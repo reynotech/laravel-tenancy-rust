@@ -137,6 +137,24 @@ pub fn with_notes() -> ApplicationBuilder {
     finish(builder(laravel::db::migrations!("tests/tenant_migrations")))
 }
 
+/// Tenants and the central database both have a `members` table, for resource syncing.
+/// `register` runs in a provider of the test application, where the sync is set up.
+pub fn with_resources(register: fn(&mut laravel::container::Registrar)) -> ApplicationBuilder {
+    finish(
+        builder(laravel::db::migrations!("tests/resource_tenant_migrations")).with_providers(
+            move |providers| {
+                providers.add(
+                    spatie_package_tools::Package::new("tenancy-tests")
+                        .migrations(laravel::db::migrations!(
+                            "tests/resource_central_migrations"
+                        ))
+                        .register(register),
+                );
+            },
+        ),
+    )
+}
+
 /// Tenants whose migration always fails.
 pub fn with_failing_migration() -> ApplicationBuilder {
     finish(builder(laravel::db::migrations!(

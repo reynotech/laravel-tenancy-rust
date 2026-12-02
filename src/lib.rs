@@ -33,6 +33,7 @@ mod queue;
 mod redirect;
 mod resolvers;
 mod resolvers_cache;
+mod resource_syncing;
 mod storage_disks;
 mod tenancy;
 mod tenants;
@@ -49,8 +50,9 @@ pub use error::Error;
 pub use events::{
     CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
     DatabaseSeeded, DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated,
-    PendingTenantPulled, StorageDiskFailed, TenancyEnded, TenancyInitialized, TenantCreated,
-    TenantDeleted, TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled,
+    PendingTenantPulled, ResourceAttached, ResourceDetached, ResourceSynced, StorageDiskFailed,
+    TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted, TenantMaintenanceModeDisabled,
+    TenantMaintenanceModeEnabled,
 };
 pub use filesystem::TenantDisk;
 pub use impersonation::{Claim, Impersonation, ImpersonationToken};
@@ -68,6 +70,7 @@ pub use redirect::{redirect_to_domain, url_on_domain};
 pub use resolvers::{
     by_tenant_id as resolve_tenant_id, forget_cached as forget_cached_resolutions, normalize_domain,
 };
+pub use resource_syncing::{ResourceSync, generate_global_id};
 pub use storage_disks::{
     DiskCheck, DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage,
 };

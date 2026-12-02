@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (90 entries):** ✅ 49 · 🟡 18 · ⬜ 17 · ⛔ 6
+**Summary (98 entries):** ✅ 52 · 🟡 20 · ⬜ 18 · ⛔ 8
 
-Tests: 198 integration tests (isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -130,7 +130,15 @@ Tests: 198 integration tests (isolation, nested scopes, rollback, delete with op
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| ⬜ | Syncable / SyncMaster / pivots / events | P3 | A whole module, not started. |
+| ✅ | ResourceSyncing / Syncable / SyncMaster / listeners |  | `ResourceSync::<Central, Tenant>::new().columns([..]).creation_columns([..]).tenant_default(..).central_default(..).register(app)`. Central change → every attached tenant; tenant change → central, the tenant is mapped, and the other tenants follow; central delete → every copy and mapping; tenant delete → only its mapping. Writes go through the query builder, so a sync never raises a model event and cannot loop (tested). One broken tenant does not stop the rest (all are tried, the first error is returned). The description is checked against both models at boot. Mapping table `tenant_resources` (migration 000006). The columns are copied by name from `Model::META`, so no per-model code is needed. |
+| ✅ | attach / detach (CentralResourceAttachedToTenant, DetachedFromTenant) |  | `ResourceSync::attach(&central, tenant_id)` makes or refreshes the copy and the mapping (rolled back if the copy fails); `detach` deletes both; `tenants_of`. Events `ResourceAttached`, `ResourceDetached`, and `ResourceSynced` (SyncedResourceSavedInForeignDatabase). |
+| ✅ | DeleteAllTenantMappings |  | `Tenants::delete` removes the tenant's rows from `tenant_resources` (tested). |
+| 🟡 | Global id generation (generateGlobalIdentifierKey) | P3 | `generate_global_id()` uses `id_generator` (UUIDv7 when none is set). It is not automatic: call it where you create the model. A row saved with an empty global id is refused with a clear message. |
+| 🟡 | Writes that bypass model events | P3 | Bulk writes (`query().update(..)`, `insert`, `upsert`) dispatch no model events in the framework, so they are not synced. Same limit in PHP for `DB::table()` writes. |
+| ⬜ | Soft deletes (SyncMasterRestored, forceDelete, RestoreResourcesInTenants) | P3 | `#[model]` has no soft deletes in 0.1.0. When it does: a restore event for the central model and the `force` flag on delete. |
+| ⬜ | Queued sync listeners | P3 | PHP can queue the listeners. Here the sync runs inline, inside the write that caused it, so a failure reaches the writer. |
+| ⛔ | TenantPivot / TenantMorphPivot / PivotWithCentralResource |  | Replaced by design: attaching is the explicit `attach`/`detach`, since there is no Eloquent pivot with hooks to listen to. |
+| ⛔ | shouldSync() / $scopeGetModelQuery |  | The column list decides what syncs (an update touching none of them is skipped). A per-row `shouldSync` and a scoped lookup need global scopes, which the framework lacks. |
 
 ## Events
 

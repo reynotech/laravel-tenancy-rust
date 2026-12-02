@@ -805,6 +805,13 @@ impl Tenants {
                 .filter(Domain::tenant_id.eq(id.to_owned()))
                 .delete()
                 .await?;
+            // The tenant's databases are gone, so the copies it held are too
+            // (`DeleteAllTenantMappings` in PHP).
+            db::table("tenant_resources")
+                .connection(CENTRAL_CONNECTION)
+                .filter(db::col("tenant_id").eq(id.to_owned()))
+                .delete()
+                .await?;
             Tenant::query()
                 .filter(Tenant::id.eq(id.to_owned()))
                 .delete()

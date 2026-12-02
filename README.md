@@ -108,11 +108,36 @@ rebuild the scope in a worker. `scope_sessions` refuses a session that belongs t
 stays in your handler. `redirect_to_domain` moves a visitor between your domains without becoming
 an open redirect.
 
+**Resource syncing.** A row that lives in the central database and in some tenants' databases
+(a user who belongs to several tenants), kept equal everywhere. You describe it once, with the
+central model, the tenant model and the columns to keep in sync:
+
+```rust
+// In a provider's `register`. The central model has `connection = "central"`; the tenant model
+// has none, so it follows the tenant scope. Both have a `global_id` column.
+ResourceSync::<CentralMember, Member>::new()
+    .columns(["name", "email"])           // kept equal, both ways
+    .creation_columns(["password"])       // copied only when a copy is created
+    .tenant_default("role", "member")     // for columns the other side does not have
+    .register(app);
+
+sync.attach(&central_member, "acme").await?;   // copy it into a tenant, and remember it
+sync.detach(&central_member, "acme").await?;
+```
+
+A change in the central row reaches every tenant that holds a copy. A change in a tenant reaches
+the central row and the other tenants. Deleting the central row deletes the copies; deleting a
+copy only removes that tenant from the mapping (`tenant_resources`). Syncing writes with the query
+builder, so it never raises model events and cannot loop; your own bulk writes are not synced
+because the framework raises no events for them. Set the global id yourself when you create a
+row (`tenancy::generate_global_id()`).
+
 **Events.** `CreatingTenant`, `TenantCreated`, `CreatingDatabase`, `DatabaseCreated`,
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,
 `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`,
 `TenantMaintenanceModeEnabled/Disabled`, `TenancyInitialized`, `TenancyEnded`,
-`StorageDiskFailed`. A listener that fails stops the step and the creation rolls back.
+`StorageDiskFailed`, `ResourceAttached`, `ResourceDetached`, `ResourceSynced`. A listener that
+fails stops the step and the creation rolls back.
 
 ## Commands
 
