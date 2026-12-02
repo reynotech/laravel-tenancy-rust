@@ -217,6 +217,33 @@ pub async fn check_tenant_for_maintenance_mode(
     Ok(next.run(request).await)
 }
 
+/// The path the framework mounts `routing.channels(..)` on.
+const BROADCAST_AUTH_PATH: &str = "/broadcasting/auth";
+
+/// Scope the framework's channel authorization endpoint to the tenant whose host the request came
+/// to. The endpoint is mounted outside any identification middleware, so without this a channel
+/// handler cannot tell which tenant is subscribing. The provider appends it to the `web` group
+/// (`identify_broadcast_auth`), and it only acts on `POST /broadcasting/auth`. A host that is no
+/// tenant's, such as a central domain, passes through with no tenant: tenant channels are then
+/// refused by `Tenancy::is`, never opened.
+#[middleware]
+pub async fn identify_broadcast_auth(request: Request, next: Next) -> laravel::Result<Response> {
+    if request.path() != BROADCAST_AUTH_PATH {
+        return Ok(next.run(request).await);
+    }
+    match resolvers::by_domain_or_subdomain(&request.host(), &config()).await {
+        Ok(tenant_id) => Tenancy::run_for(&tenant_id, next.run(request)).await,
+        Err(error)
+            if error
+                .downcast_ref::<Error>()
+                .is_some_and(Error::is_identification_failure) =>
+        {
+            Ok(next.run(request).await)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The session key that records which tenant a session belongs to.
 pub const SESSION_KEY: &str = "tenancy_tenant_id";
 

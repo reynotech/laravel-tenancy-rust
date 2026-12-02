@@ -38,9 +38,10 @@ impl Tenancy {
     /// a tenant (`tenant.{tenant}.orders.{order}`): a visitor of one tenant must not be let into
     /// another tenant's channel just because they can guess its name.
     ///
+    /// The provider scopes the framework's `POST /broadcasting/auth` to the tenant of the request
+    /// host (`identify_broadcast_auth`), so inside the handler this works as written:
+    ///
     /// ```ignore
-    /// // Route the channels through a tenant identification middleware: the framework's own
-    /// // `routing.channels(..)` endpoint runs before any tenant is known.
     /// channels.private("tenant.{tenant}.orders.{order}", |Params((tenant, order)): Params<(String, u64)>| async move {
     ///     Ok(Tenancy::is(&tenant) && user_may_see(order).await?)
     /// });

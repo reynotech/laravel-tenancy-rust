@@ -250,6 +250,12 @@ pub struct TenancyConfig {
     /// statement that reaches the connection from user input could otherwise open another
     /// tenant's file. On by default.
     pub disallow_sqlite_attach: bool,
+    /// Identify the tenant of the framework's `POST /broadcasting/auth` endpoint from the request
+    /// host (a domain, or a subdomain of a central domain), so channel handlers can tell which tenant
+    /// is asking (`Tenancy::is`). The endpoint is mounted by `routing.channels(..)` outside any
+    /// identification middleware. A host that is no tenant's leaves the request without a tenant, and
+    /// channels of tenants are then refused. On by default.
+    pub identify_broadcast_auth: bool,
     /// A directory where each tenant gets its own log files, `<dir>/<id>/<YYYY-MM-DD>.log`, with the
     /// lines written while its scope was active (`LogChannelBootstrapper`). The application's own
     /// log channels are unchanged. `None` writes nothing.
@@ -302,6 +308,7 @@ impl Default for TenancyConfig {
             check_driver_connections: true,
             disallow_sqlite_attach: true,
             rls: None,
+            identify_broadcast_auth: true,
             tenant_log_dir: None,
             tenant_link_dir: None,
             tenant_link_subdir: "public".into(),
@@ -352,6 +359,7 @@ impl TenancyConfig {
             check_driver_connections: env.get("TENANCY_CHECK_DRIVER_CONNECTIONS").unwrap_or(true),
             disallow_sqlite_attach: env.get("TENANCY_DISALLOW_SQLITE_ATTACH").unwrap_or(true),
             rls: RlsConfig::from_env(env),
+            identify_broadcast_auth: env.get("TENANCY_IDENTIFY_BROADCAST_AUTH").unwrap_or(true),
             tenant_log_dir: env.get::<String>("TENANCY_LOG_DIR").map(Into::into),
             tenant_link_dir: env.get::<String>("TENANCY_LINK_DIR").map(Into::into),
             tenant_link_subdir: env

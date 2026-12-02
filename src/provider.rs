@@ -14,6 +14,15 @@ pub fn service_provider() -> impl ServiceProvider {
             crate::cache::register(app.cache());
             crate::storage_disks::register(app);
             crate::resolvers_cache::register(app);
+            if app
+                .config()
+                .section::<TenancyConfig>()
+                .identify_broadcast_auth
+            {
+                app.middleware().web(|web| {
+                    web.append(crate::identify_broadcast_auth);
+                });
+            }
             if let Some(dir) = app
                 .config()
                 .section::<TenancyConfig>()

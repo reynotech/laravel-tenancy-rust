@@ -137,8 +137,11 @@ Queries that bypass the framework (native sqlx) are not covered.
 
 **Logs and broadcasting.** Set `tenant_log_dir` and every line logged inside a tenant scope also
 goes to `<dir>/<id>/<day>.log`, as JSON, next to your normal channels. Broadcast channels are
-prefixed with `Tenancy::channel(name)` and checked with `Tenancy::is(id)` in the channel handler;
-per-tenant broadcast credentials are not possible (connections are fixed at boot).
+prefixed with `Tenancy::channel(name)` and checked with `Tenancy::is(id)` in the channel handler.
+The provider scopes the framework's `POST /broadcasting/auth` to the tenant of the request host
+(`identify_broadcast_auth`, on by default), so `routing.channels(..)` works as it is; a host that is
+no tenant's gets no tenant channel. Per-tenant broadcast credentials are not supported (connections
+are fixed at boot).
 
 **Queues, sessions, impersonation.** `Tenancy::resume` and the `tenant_scoped` job middleware
 rebuild the scope in a worker. `scope_sessions` refuses a session that belongs to another tenant.

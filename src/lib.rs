@@ -69,10 +69,10 @@ pub use links::StorageLinks;
 pub use logs::TenantLogLayer;
 pub use middleware::{
     MAINTENANCE_BYPASS_COOKIE, MAINTENANCE_BYPASS_PARAMETER, SESSION_KEY, TenantResolver,
-    check_tenant_for_maintenance_mode, initialize_by_domain, initialize_by_domain_or_subdomain,
-    initialize_by_origin_header, initialize_by_path, initialize_by_request_data,
-    initialize_by_subdomain, initialize_using, prevent_access_from_central_domains,
-    prevent_access_from_tenant_domains, scope_sessions,
+    check_tenant_for_maintenance_mode, identify_broadcast_auth, initialize_by_domain,
+    initialize_by_domain_or_subdomain, initialize_by_origin_header, initialize_by_path,
+    initialize_by_request_data, initialize_by_subdomain, initialize_using,
+    prevent_access_from_central_domains, prevent_access_from_tenant_domains, scope_sessions,
 };
 pub use models::{Domain, Tenant};
 pub use provider::service_provider;
