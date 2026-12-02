@@ -136,6 +136,7 @@ or make `Disk` a trait object.
 
 | Request | Why |
 |---|---|
+| Broadcast credentials chosen per call | Per-tenant Reverb apps need `#[event(broadcast)]` and `Channels::via` to take credentials (or a connection added after boot) at the moment of the send. Today connections are config read at boot, so this package supports one Reverb app and tenant-prefixed, authorised channels instead. |
 | Re-export `Migrator` from `laravel-rust` | We depend on the internal crate `laravel-rust-database =0.1.0` for it. |
 | Migration rollback (`Migrator::rollback`) | Needed for `tenants:rollback` and the `RollingBackDatabase`/`DatabaseRolledBack` events. Already expected by the maintainers. |
 | `refresh_database()` that survives DDL on MySQL | It keeps one transaction per connection and MySQL commits it on DDL, so tenant migrations fail with *unexpected connection status*. Tests on MySQL and PostgreSQL create their own central database instead. |
