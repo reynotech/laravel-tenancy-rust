@@ -46,6 +46,15 @@ impl Tenancy {
         Self::central(async { Tenant::query().filter(Tenant::id.eq(id)).first().await }).await
     }
 
+    /// A value from the current tenant's `data` (`tenant('key')` in PHP). `None` in the central
+    /// context, when the tenant has no such key, or when the value has another shape. Reads
+    /// the central database on every call; keep the value if you need it often.
+    pub async fn get<V: serde::de::DeserializeOwned>(key: &str) -> laravel::Result<Option<V>> {
+        Ok(Self::tenant()
+            .await?
+            .and_then(|tenant| tenant.get::<V>(key)))
+    }
+
     /// Re-enter the tenant recorded in the context, for code that inherited the context but
     /// not the connection scope: queue workers, listeners, `task::spawn`. In the central
     /// context (no tenant id) or for an id that no longer exists, `work` runs as it is.

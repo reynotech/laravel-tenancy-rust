@@ -502,7 +502,11 @@ async fn a_tenant_in_maintenance_answers_503_and_the_others_do_not(app: Applicat
 
     Tenants::down("acme", Some(30)).await.unwrap();
 
-    app.get("http://acme.test/whoami").await.assert_status(503);
+    app.get("http://acme.test/whoami")
+        .await
+        .assert_status(503)
+        .assert_header("retry-after", "30")
+        .assert_see("acme");
     app.get("http://beta.test/whoami")
         .await
         .assert_ok()
@@ -514,6 +518,19 @@ async fn a_tenant_in_maintenance_answers_503_and_the_others_do_not(app: Applicat
         .await
         .assert_ok()
         .assert_see("acme");
+}
+
+#[laravel::test(app = create)]
+async fn maintenance_without_a_retry_time_sends_no_retry_after(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+
+    Tenants::down("acme", None).await.unwrap();
+
+    app.get("http://acme.test/whoami")
+        .await
+        .assert_status(503)
+        .assert_header_missing("retry-after");
 }
 
 #[laravel::test(app = create)]
@@ -574,4 +591,34 @@ async fn the_commands_drive_the_pool_and_maintenance(app: Application) {
         .assert_successful()
         .assert_error_output_contains("2 pending tenant(s) deleted.");
     assert_eq!(Tenants::pending_count().await.unwrap(), 0);
+}
+
+#[laravel::test(app = create)]
+async fn tenancy_get_reads_the_current_tenants_data(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let beta = Tenants::create("beta", &[]).await.unwrap();
+    Tenants::set("acme", "plan", "pro").await.unwrap();
+    Tenants::set("beta", "plan", "free").await.unwrap();
+
+    let plan = |tenant: &Tenant| {
+        let tenant = tenant.clone();
+        async move {
+            Tenancy::run(&tenant, async { Tenancy::get::<String>("plan").await })
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    assert_eq!(plan(&acme).await.as_deref(), Some("pro"));
+    assert_eq!(plan(&beta).await.as_deref(), Some("free"));
+
+    // Nothing in the central context, for a missing key, or for another shape.
+    assert_eq!(Tenancy::get::<String>("plan").await.unwrap(), None);
+    Tenancy::run(&acme, async {
+        assert_eq!(Tenancy::get::<String>("missing").await.unwrap(), None);
+        assert_eq!(Tenancy::get::<i64>("plan").await.unwrap(), None);
+    })
+    .await
+    .unwrap();
 }

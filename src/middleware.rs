@@ -154,7 +154,8 @@ pub async fn prevent_access_from_tenant_domains(
     Ok(next.run(request).await)
 }
 
-/// `CheckTenantForMaintenanceMode`: answer 503 while the tenant is down (`Tenants::down`).
+/// `CheckTenantForMaintenanceMode`: answer 503 while the tenant is down (`Tenants::down`), with a
+/// `Retry-After` header when `down` was given a number of seconds. The body is plain text.
 /// Attach it inside an identification middleware, so the tenant is known.
 #[middleware]
 pub async fn check_tenant_for_maintenance_mode(
@@ -162,13 +163,19 @@ pub async fn check_tenant_for_maintenance_mode(
     next: Next,
 ) -> laravel::Result<Response> {
     if let Some(tenant) = Tenancy::tenant().await?
-        && tenant.data.as_ref().is_some_and(|data| {
-            data.0
-                .get(crate::tenants::MAINTENANCE_KEY)
-                .is_some_and(|mode| !mode.is_null())
-        })
+        && let Some(mode) = tenant
+            .data
+            .as_ref()
+            .and_then(|data| data.0.get(crate::tenants::MAINTENANCE_KEY))
+            .filter(|mode| !mode.is_null())
     {
-        return Err(Error::TenantInMaintenance(tenant.id).into());
+        let retry_after = mode.get("retry_after").and_then(serde_json::Value::as_u64);
+        let mut response =
+            Response::new(Error::TenantInMaintenance(tenant.id).to_string()).with_status(503);
+        if let Some(seconds) = retry_after {
+            response = response.with_header("retry-after", seconds.to_string());
+        }
+        return Ok(response);
     }
     Ok(next.run(request).await)
 }

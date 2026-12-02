@@ -921,6 +921,33 @@ impl Tenants {
         Ok(ran)
     }
 
+    /// The names of the tenant migrations that have not run on this tenant, in the order they
+    /// would run (`tenants:migrate --pretend`). Changes nothing.
+    pub async fn pending_migrations(
+        config: &TenancyConfig,
+        id: &str,
+    ) -> laravel::Result<Vec<String>> {
+        let name = Tenancy::ensure_connection(config, id).await?;
+        let migrator = Migrator {
+            connection: db::connection(&name)?,
+            migrations: &config.tenant_migrations,
+        };
+        let ran: std::collections::HashSet<String> = migrator
+            .ran()
+            .await?
+            .into_iter()
+            .map(|ran| ran.name)
+            .collect();
+        // `by_name` is sorted by name, which is the order the migrator runs them in.
+        Ok(migrator
+            .migrations
+            .by_name()
+            .into_keys()
+            .filter(|name| !ran.contains(*name))
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub async fn all() -> laravel::Result<Vec<Tenant>> {
         Tenancy::central(async { Tenant::query().get().await }).await
     }

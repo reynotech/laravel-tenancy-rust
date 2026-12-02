@@ -96,6 +96,9 @@ pub struct TenantsMigrate {
     /// Run the seeder after migrating.
     #[arg(long)]
     seed: bool,
+    /// Only list the migrations that would run on each tenant; change nothing.
+    #[arg(long)]
+    pretend: bool,
 }
 
 impl Command for TenantsMigrate {
@@ -103,6 +106,16 @@ impl Command for TenantsMigrate {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
         for tenant in self.tenants.selected().await? {
             console.line(format!("Tenant: {}", tenant.id));
+            if self.pretend {
+                let pending = Tenants::pending_migrations(&config, &tenant.id).await?;
+                if pending.is_empty() {
+                    console.info("  nothing to migrate.");
+                }
+                for name in pending {
+                    console.line(format!("  would run: {name}"));
+                }
+                continue;
+            }
             let ran = Tenants::migrate(&config, &tenant.id, |name| {
                 console.line(format!("  {name}"))
             })

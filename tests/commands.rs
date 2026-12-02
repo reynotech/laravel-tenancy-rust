@@ -58,3 +58,57 @@ async fn the_install_command_lists_the_manual_steps(app: Application) {
         .assert_output_contains("central")
         .assert_output_contains("tenancy has been installed!");
 }
+
+#[laravel::test(app = create)]
+async fn pretend_lists_pending_migrations_and_changes_nothing(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    Tenants::create("beta", &[]).await.unwrap();
+
+    // Nothing pending after create.
+    app.command("tenants:migrate --pretend")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("nothing to migrate.");
+
+    // Make one migration pending on acme only: forget it ran, and drop what it made.
+    Tenancy::run(&acme, async {
+        laravel::db::query!("DELETE FROM migrations")
+            .statement()
+            .await
+            .unwrap();
+        laravel::db::query!("DROP TABLE notes")
+            .statement()
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    app.command("tenants:migrate --pretend")
+        .await
+        .assert_successful()
+        .assert_output_contains("would run: 2026_12_01_000002_create_notes_table");
+    // Pretending ran nothing: the table is still missing.
+    assert!(
+        Tenancy::run(&acme, async {
+            laravel::db::query!("SELECT COUNT(*) FROM notes")
+                .scalar::<i64>()
+                .await
+        })
+        .await
+        .unwrap()
+        .is_err()
+    );
+
+    // The real run does it, and then there is nothing left to pretend about.
+    app.command("tenants:migrate --tenants acme")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 migration(s) ran.");
+    assert_eq!(Tenancy::run(&acme, common::note_count()).await.unwrap(), 0);
+    app.command("tenants:migrate --pretend --tenants acme")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("nothing to migrate.");
+}
