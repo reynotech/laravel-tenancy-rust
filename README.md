@@ -213,6 +213,14 @@ stores overrides for a section, encrypted, and `Tenancy::config::<Paypal>("paypa
 section with the current tenant's values laid over it (nested fields included). The section is one of
 your own, `Serialize` and `Deserialize`; an override of a field it does not have is an error.
 
+**Mail, cache tags, asset paths.** Register the `tenant` mailer (`MailerConfig::custom("tenant")`, put
+it first in a failover) and `Tenants::set_mail(id, &MailSettings { .. })` makes that tenant's mail,
+queued mail included, leave through its own SMTP server; the host is checked like any address a
+tenant supplies. `cache_tags_on("tenant", ["reports"])?` gives `get`/`put`/`remember`/`flush` by tag,
+per tenant. `Tenancy::asset_path("css/app.css")` is the address that serves a tenant's file
+through `tenant_asset`. `initialize_universal` serves a route on both the central domain and the
+tenants' domains.
+
 **Events.** `CreatingTenant`, `TenantCreated`, `CreatingDatabase`, `DatabaseCreated`,
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,
 `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`,

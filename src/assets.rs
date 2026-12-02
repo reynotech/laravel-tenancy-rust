@@ -37,3 +37,65 @@ pub async fn tenant_asset(
         Err(error) => Err(error),
     }
 }
+
+impl Tenancy {
+    /// The path that serves one of the tenant's files through [`tenant_asset`]
+    /// (`<asset_url_prefix>/<path>`), the `tenant_asset()` / `ViteBundler` helper of PHP: use it
+    /// where a page links a tenant's logo, stylesheet or build output. Each segment is
+    /// percent-encoded. A path that `tenant_asset` would refuse (empty, `.` or `..` segments, hidden
+    /// files, backslashes) is refused here too, so a link never points at nothing by accident.
+    pub fn asset_path(path: &str) -> laravel::Result<String> {
+        let bad = |path: &str| -> laravel::Error {
+            Error::InvalidAssetPath(path.chars().take(80).collect()).into()
+        };
+        let trimmed = path.trim_start_matches('/');
+        let segments: Vec<&str> = trimmed.split('/').collect();
+        let refused = trimmed.is_empty()
+            || trimmed.contains(['\\', '\0'])
+            || segments
+                .iter()
+                .any(|segment| segment.is_empty() || segment.starts_with('.'));
+        if refused {
+            return Err(bad(path));
+        }
+        let prefix = laravel::config::config()
+            .section::<TenancyConfig>()
+            .asset_url_prefix
+            .trim_end_matches('/')
+            .to_owned();
+        let encoded: Vec<String> = segments.iter().map(|segment| encode(segment)).collect();
+        Ok(format!("{prefix}/{}", encoded.join("/")))
+    }
+
+    /// [`asset_path`](Self::asset_path) as a full URL, on the host of the current request.
+    pub fn asset_url(path: &str) -> laravel::Result<String> {
+        Ok(laravel::url::to(&Self::asset_path(path)?))
+    }
+}
+
+/// Percent-encode everything but the unreserved characters of RFC 3986.
+fn encode(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode;
+
+    #[test]
+    fn only_unreserved_characters_stay_as_they_are() {
+        assert_eq!(encode("app.css"), "app.css");
+        assert_eq!(encode("a b"), "a%20b");
+        assert_eq!(encode("é"), "%C3%A9");
+        assert_eq!(encode("a?b#c%d"), "a%3Fb%23c%25d");
+        assert_eq!(encode("x-y_z~1"), "x-y_z~1");
+    }
+}

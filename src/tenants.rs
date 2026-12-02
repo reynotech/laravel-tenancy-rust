@@ -27,6 +27,8 @@ pub const MAINTENANCE_KEY: &str = "maintenance_mode";
 /// Present in a tenant's `data` while its database is being made by a queued job
 /// (`NewTenant::queued`); removed when the job is done.
 pub const PROVISIONING_KEY: &str = "tenancy_provisioning";
+/// A tenant's SMTP settings, encrypted (`Tenants::set_mail`).
+pub const MAIL_KEY: &str = "tenancy_mail";
 /// Present in a tenant's `data` from `Tenants::delete_queued` until the job has removed it.
 pub const DELETING_KEY: &str = "tenancy_deleting";
 
@@ -40,12 +42,13 @@ pub(crate) fn is_reserved(key: &str) -> bool {
 }
 
 /// Entries of `data` that the generic setters refuse: each has a method of its own.
-const RESERVED_KEYS: [&str; 5] = [
+const RESERVED_KEYS: [&str; 6] = [
     DATABASE_NAME_KEY,
     MAINTENANCE_KEY,
     DATABASE_CREDENTIALS_KEY,
     PROVISIONING_KEY,
     DELETING_KEY,
+    MAIL_KEY,
 ];
 
 /// Key of the `data` entry that holds a tenant's database role, encrypted.

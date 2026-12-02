@@ -20,6 +20,7 @@
 mod assets;
 mod boot_check;
 mod cache;
+mod cache_tags;
 mod commands;
 mod config;
 mod error;
@@ -29,6 +30,7 @@ mod impersonation;
 mod install;
 mod links;
 mod logs;
+mod mail;
 mod middleware;
 mod models;
 mod provider;
@@ -47,6 +49,7 @@ mod tenants;
 
 pub use assets::tenant_asset;
 pub use cache::{TenantCacheSettings, TenantCacheStore};
+pub use cache_tags::{TaggedCache, cache_tags, cache_tags_on};
 pub use commands::{
     TenantsCreate, TenantsDelete, TenantsDown, TenantsImpersonationPurge, TenantsLink, TenantsList,
     TenantsMigrate, TenantsMigrateFresh, TenantsOption, TenantsPendingClear, TenantsPendingCreate,
@@ -68,11 +71,12 @@ pub use impersonation::{Claim, Impersonation, ImpersonationToken};
 pub use laravel::Result;
 pub use links::StorageLinks;
 pub use logs::TenantLogLayer;
+pub use mail::{MailEncryption, MailSettings};
 pub use middleware::{
     MAINTENANCE_BYPASS_COOKIE, MAINTENANCE_BYPASS_PARAMETER, SESSION_KEY, TenantResolver,
     check_tenant_for_maintenance_mode, identify_broadcast_auth, initialize_by_domain,
     initialize_by_domain_or_subdomain, initialize_by_origin_header, initialize_by_path,
-    initialize_by_request_data, initialize_by_subdomain, initialize_using,
+    initialize_by_request_data, initialize_by_subdomain, initialize_universal, initialize_using,
     prevent_access_from_central_domains, prevent_access_from_tenant_domains, scope_sessions,
 };
 pub use models::{Domain, Tenant};
@@ -91,6 +95,6 @@ pub use storage_disks::{
 };
 pub use tenancy::Tenancy;
 pub use tenants::{
-    DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DELETING_KEY, DatabaseCredentials,
+    DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DELETING_KEY, DatabaseCredentials, MAIL_KEY,
     MAINTENANCE_KEY, NewTenant, PROVISIONING_KEY, Tenants,
 };

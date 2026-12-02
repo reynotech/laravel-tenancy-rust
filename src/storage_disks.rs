@@ -246,7 +246,7 @@ fn split_host_port(authority: &str, default_port: u16) -> laravel::Result<(Strin
     Ok((host, port))
 }
 
-fn is_internal(ip: &IpAddr) -> bool {
+pub(crate) fn is_internal(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();

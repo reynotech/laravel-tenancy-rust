@@ -79,6 +79,20 @@ pub enum Error {
     #[error("invalid configuration overrides for {0}")]
     #[status(422)]
     InvalidConfigOverrides(String),
+    #[error(
+        "a cache tag is 1 to 128 letters, digits, `_`, `-` or `.`, and a set needs at least one: `{0}`"
+    )]
+    #[status(422)]
+    InvalidCacheTag(String),
+    #[error("`{0}` cannot be the path of a tenant asset")]
+    #[status(422)]
+    InvalidAssetPath(String),
+    #[error("invalid mail settings: {0}")]
+    #[status(422)]
+    InvalidMailSettings(String),
+    #[error("the tenant has no mail settings")]
+    #[status(500)]
+    MailNotConfigured,
     #[error("`ATTACH` is not allowed on a tenant connection")]
     #[status(403)]
     SqliteAttachRefused,

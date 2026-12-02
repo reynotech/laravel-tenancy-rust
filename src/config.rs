@@ -250,6 +250,13 @@ pub struct TenancyConfig {
     /// statement that reaches the connection from user input could otherwise open another
     /// tenant's file. On by default.
     pub disallow_sqlite_attach: bool,
+    /// Let a tenant's SMTP settings (`Tenants::set_mail`) point at private or local addresses, use
+    /// unusual ports or skip encryption. Off by default, because the host is chosen by the tenant:
+    /// allowed, it would be a way to reach the machine's own network. Turn it on for development.
+    pub mail_allow_private_hosts: bool,
+    /// Where the application mounted `tenant_asset`, as a path: `Tenancy::asset_path("css/app.css")`
+    /// is `<prefix>/css/app.css`. It is only used to build URLs.
+    pub asset_url_prefix: String,
     /// Identify the tenant of the framework's `POST /broadcasting/auth` endpoint from the request
     /// host (a domain, or a subdomain of a central domain), so channel handlers can tell which tenant
     /// is asking (`Tenancy::is`). The endpoint is mounted by `routing.channels(..)` outside any
@@ -308,6 +315,8 @@ impl Default for TenancyConfig {
             check_driver_connections: true,
             disallow_sqlite_attach: true,
             rls: None,
+            mail_allow_private_hosts: false,
+            asset_url_prefix: "/tenancy/assets".into(),
             identify_broadcast_auth: true,
             tenant_log_dir: None,
             tenant_link_dir: None,
@@ -359,6 +368,10 @@ impl TenancyConfig {
             check_driver_connections: env.get("TENANCY_CHECK_DRIVER_CONNECTIONS").unwrap_or(true),
             disallow_sqlite_attach: env.get("TENANCY_DISALLOW_SQLITE_ATTACH").unwrap_or(true),
             rls: RlsConfig::from_env(env),
+            mail_allow_private_hosts: env.get("TENANCY_MAIL_ALLOW_PRIVATE_HOSTS").unwrap_or(false),
+            asset_url_prefix: env
+                .get("TENANCY_ASSET_URL_PREFIX")
+                .unwrap_or(defaults.asset_url_prefix),
             identify_broadcast_auth: env.get("TENANCY_IDENTIFY_BROADCAST_AUTH").unwrap_or(true),
             tenant_log_dir: env.get::<String>("TENANCY_LOG_DIR").map(Into::into),
             tenant_link_dir: env.get::<String>("TENANCY_LINK_DIR").map(Into::into),

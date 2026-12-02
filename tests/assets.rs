@@ -265,3 +265,88 @@ async fn the_purpose_it_serves_from_is_configurable(app: Application) {
         .await
         .assert_not_found();
 }
+
+// ---- building the URL of an asset (`tenant_asset()` / ViteBundler)
+
+#[laravel::test(app = create)]
+async fn asset_paths_are_built_under_the_prefix_and_encoded(app: Application) {
+    common::prepare(&app).await;
+
+    assert_eq!(
+        Tenancy::asset_path("css/app.css").unwrap(),
+        "/tenancy/assets/css/app.css"
+    );
+    assert_eq!(
+        Tenancy::asset_path("/css/app.css").unwrap(),
+        "/tenancy/assets/css/app.css",
+        "a leading slash is dropped"
+    );
+    assert_eq!(
+        Tenancy::asset_path("img/my logo?.png").unwrap(),
+        "/tenancy/assets/img/my%20logo%3F.png"
+    );
+    assert_eq!(
+        Tenancy::asset_path("a/é.txt").unwrap(),
+        "/tenancy/assets/a/%C3%A9.txt"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn asset_paths_that_the_handler_would_refuse_are_refused_up_front(app: Application) {
+    common::prepare(&app).await;
+
+    for bad in [
+        "",
+        "/",
+        "../secret",
+        "a/../b",
+        "./a",
+        ".env",
+        "a/.hidden/b",
+        "a//b",
+        "a\\b",
+        "a\0b",
+    ] {
+        let error = Tenancy::asset_path(bad).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<tenancy::Error>(),
+                Some(tenancy::Error::InvalidAssetPath(_))
+            ),
+            "{bad:?}: {error}"
+        );
+    }
+}
+
+#[laravel::test(app = create)]
+async fn the_built_path_is_the_one_the_handler_serves(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &["acme.test"]).await.unwrap();
+    put_as("acme", "img/my logo.txt", "the logo").await;
+
+    let path = Tenancy::asset_path("img/my logo.txt").unwrap();
+
+    app.get(format!("http://acme.test{path}"))
+        .await
+        .assert_ok()
+        .assert_see("the logo");
+    let url = Tenancy::run_for("acme", async { Tenancy::asset_url("img/my logo.txt") })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(url.ends_with("/tenancy/assets/img/my%20logo.txt"), "{url}");
+}
+
+fn with_another_prefix() -> Application {
+    common::with_notes()
+        .with_config(|config, _| {
+            config.section_mut::<TenancyConfig>().asset_url_prefix = "/files/".into();
+        })
+        .create()
+}
+
+#[laravel::test(app = with_another_prefix)]
+async fn the_prefix_is_configurable_and_its_trailing_slash_does_not_double(app: Application) {
+    common::prepare(&app).await;
+    assert_eq!(Tenancy::asset_path("a.css").unwrap(), "/files/a.css");
+}

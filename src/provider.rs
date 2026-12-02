@@ -14,6 +14,8 @@ pub fn service_provider() -> impl ServiceProvider {
             crate::cache::register(app.cache());
             crate::storage_disks::register(app);
             crate::resolvers_cache::register(app);
+            app.mail()
+                .extend("tenant", |_, _| async { Ok(crate::mail::TenantSmtp) });
             if app
                 .config()
                 .section::<TenancyConfig>()

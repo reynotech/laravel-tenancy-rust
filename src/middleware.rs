@@ -141,6 +141,21 @@ pub async fn prevent_access_from_central_domains(
     Ok(next.run(request).await)
 }
 
+/// `RouteMode::Universal`: a route that serves both the central application and the tenants. On a
+/// central domain the request runs with no tenant; on a tenant's domain (or a subdomain of a central
+/// domain that is a tenant's) it runs inside that tenant; any other host is refused like
+/// `initialize_by_domain_or_subdomain` refuses it, so a universal route is never reachable on a host
+/// that belongs to nobody. Check `Tenancy::initialized()` in the handler to tell the two apart.
+#[middleware]
+pub async fn initialize_universal(request: Request, next: Next) -> laravel::Result<Response> {
+    let host = request.host();
+    if resolvers::is_central(&host, &config()) {
+        return Ok(next.run(request).await);
+    }
+    let resolved = resolvers::by_domain_or_subdomain(&host, &config()).await;
+    identify(request, next, resolved).await
+}
+
 /// 404 on any host that is not a central domain (`PreventAccessFromUnwantedDomains`, central
 /// routes): keeps the central application off tenants' domains.
 #[middleware]
