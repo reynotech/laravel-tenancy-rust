@@ -141,7 +141,8 @@ will meet first: `central_domains`, `tenant_url_template` (`{database}`, and `{u
 
 ## Limits worth knowing
 
-These come from what Laravel for Rust 0.1 offers, and are listed in the backlog with the details:
+These come from what Laravel for Rust 0.1 offers. The backlog has the details, and
+[UPSTREAM.md](UPSTREAM.md) lists what the framework would need to add to lift them:
 
 - **No single-database mode** (`BelongsToTenant`): models only have explicit local scopes, no
   global ones, so rows cannot be filtered by tenant automatically. PostgreSQL row-level security
