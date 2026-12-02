@@ -139,7 +139,7 @@ or make `Disk` a trait object.
 | Package providers able to register seeders | A provider cannot add seeders, so tenant seeders must be registered by the application with `with_seeders`. |
 | A string form of `#[model(connection = ...)]` | It only accepts a literal, so the central connection name is fixed to `central`. |
 | Docs `main` match the released version | Examples there use `laravel::exceptions::Status` and `request.query(name)`, which do not exist in 0.1.0 (`laravel::errors::Status`, typed `query::<T>()`). |
-| `spatie-laravel-package-tools` on a newer `laravel-rust` | It pins `laravel-rust =0.1.0`, so this package is stuck on it too. |
+| `spatie-laravel-package-tools` on a newer `laravel-rust` | See below: it pins `laravel-rust =0.1.0`, so this package is stuck on it too. |
 
 ## What stays on our side
 
@@ -147,3 +147,24 @@ Not requests, just limits of the design: tenant-specific model columns (a Rust m
 extended the way an Eloquent one is, so attributes live in the JSON `data` column), per-tenant
 typed config (config is immutable after boot), and the PHP-only integrations (Fortify, Sanctum,
 Telescope).
+
+## Request to `spatie/laravel-package-tools-rust` (drafted, not posted)
+
+**Title:** Allow `laravel-rust` releases newer than 0.1.0
+
+Every release (0.1.0, 0.1.1, 0.1.2) depends on `laravel-rust = "=0.1.0"`, both as a dependency and
+as a dev-dependency. A package built on it cannot use any later framework release: `laravel-rust`
+is at 0.1.4, and a package that needs something from it (a fix, `before_executing`, new config)
+cannot also use package-tools.
+
+I built a multi-tenancy package on it and ran its whole suite (243 tests on SQLite, MySQL 8.4 and
+PostgreSQL 17) against `laravel-rust =0.1.4` with only the pin changed in package-tools'
+`Cargo.toml`. Everything builds and passes, so nothing in package-tools needed to change.
+
+Would you accept either of these?
+
+1. A range, `laravel-rust = ">=0.1.0, <0.2"`, so Cargo picks the one the application already uses
+   (the framework is in beta, so this trades the exact pin for compatibility testing on your side).
+2. A release per framework release, with the pin bumped each time.
+
+`scripts/try-framework.sh <version>` in the tenancy repository repeats the check.

@@ -213,6 +213,10 @@ TENANCY_TEST_DB=mysql    cargo test --features sqlite,mysql,postgres,s3
 TENANCY_TEST_DB=postgres cargo test --features sqlite,mysql,postgres,s3
 ```
 
+`scripts/try-framework.sh 0.1.4` runs the suite against another `laravel-rust` release in a
+temporary copy (the package is pinned to 0.1.0 because `spatie-laravel-package-tools` is; see the
+backlog).
+
 The services come from `docker-compose.yml` and run through Quay. Each test builds its own
 application, with its own central database and tenant databases, so tests run in parallel.
 `.cargo/config.toml` raises the test thread stack, which the PostgreSQL driver needs in debug.
