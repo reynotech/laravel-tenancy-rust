@@ -41,6 +41,7 @@ mod resolvers;
 mod resolvers_cache;
 mod resource_syncing;
 mod rls;
+mod rls_guard;
 mod sqlite_guard;
 mod storage_disks;
 mod tenancy;

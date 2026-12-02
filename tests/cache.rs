@@ -323,3 +323,35 @@ async fn a_digit_string_stays_a_string(app: Application) {
 
     assert_eq!(value.as_deref(), Some("01234"), "leading zero kept");
 }
+
+/// The cache reads the tenant on every call, so a task must read its own, not a sibling's.
+#[laravel::test(app = create)]
+async fn sibling_tasks_in_different_tenants_use_their_own_cache_keys(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let beta = Tenants::create("beta", &[]).await.unwrap();
+    let entered = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let written = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+
+    let mut tasks = Vec::new();
+    for tenant in [acme, beta] {
+        let (entered, written) = (entered.clone(), written.clone());
+        tasks.push(laravel::task::spawn(async move {
+            Tenancy::run(&tenant, async {
+                entered.wait().await;
+                put("shared-name", &format!("value of {}", tenant.id)).await;
+                written.wait().await;
+                get("shared-name").await
+            })
+            .await
+            .unwrap()
+        }));
+    }
+    let mut seen = Vec::new();
+    for task in tasks {
+        seen.push(task.await.unwrap());
+    }
+
+    assert_eq!(seen[0].as_deref(), Some("value of acme"));
+    assert_eq!(seen[1].as_deref(), Some("value of beta"));
+}

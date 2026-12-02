@@ -204,7 +204,12 @@ Give each tenant table a `tenant_id` column (or a foreign key that leads to one:
 tenant scope logs in as that role with the tenant id set on the session, so queries only reach that
 tenant's rows, writes for another tenant are refused, and a connection that never named a tenant
 fails instead of returning rows. The role gets no access to `tenants`, `domains` or any table
-without a path to a tenant. Run `tenants:rls` again when you add a table. It does not work behind
+without a path to a tenant. Run `tenants:rls` again when you add a table.
+
+The central connection owns the tables, so policies do not filter it. To keep work that lost its
+tenant connection (a queued job that forgot `tenant_scoped`) from reading every tenant's rows, the
+package refuses a query on a tenant table that runs on the central connection inside a tenant's
+scope, unless you asked for it with `Tenancy::central(..)` (`rls.guard_central`, on by default). It does not work behind
 PgBouncer in transaction mode (the tenant is a session setting), and each tenant in use holds a
 small pool (`rls.pool_size`).
 

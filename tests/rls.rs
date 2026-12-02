@@ -578,3 +578,282 @@ fn with_rls_and_schemas() -> Application {
 #[laravel::test(app = with_rls_and_schemas)]
 #[should_panic(expected = "schema_per_tenant")]
 async fn rls_cannot_be_combined_with_schemas(_app: Application) {}
+
+// ---- work that lost its tenant connection must not read every tenant's rows
+
+/// What the jobs below saw: `scoped:<n>` or `lost:<error>`.
+static JOB_OUTCOMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn outcomes() -> Vec<String> {
+    JOB_OUTCOMES.lock().unwrap().clone()
+}
+
+/// A job that counts the projects it can see, and forgot `tenant_scoped`.
+#[derive(laravel::queue::Queueable, serde::Serialize, serde::Deserialize)]
+struct CountForgetful {
+    label: String,
+}
+
+#[laravel::queue::job]
+impl CountForgetful {
+    async fn handle(self) -> laravel::Result<()> {
+        let outcome = match db::table("projects").count().await {
+            Ok(n) => format!("{}:saw {n}", self.label),
+            Err(error) => format!("{}:refused {error}", self.label),
+        };
+        JOB_OUTCOMES.lock().unwrap().push(outcome);
+        Ok(())
+    }
+}
+
+/// The same job, done right.
+#[derive(laravel::queue::Queueable, serde::Serialize, serde::Deserialize)]
+struct CountScoped {
+    label: String,
+}
+
+#[laravel::queue::job]
+impl CountScoped {
+    fn middleware(&self) -> impl laravel::queue::IntoMiddleware {
+        tenancy::tenant_scoped
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        let n = db::table("projects").count().await?;
+        JOB_OUTCOMES
+            .lock()
+            .unwrap()
+            .push(format!("{}:saw {n}", self.label));
+        Ok(())
+    }
+}
+
+fn with_queue() -> Application {
+    common::with_rls_and_queue().create()
+}
+
+fn without_the_guard() -> Application {
+    common::with_rls()
+        .with_config(|config, _| {
+            if let Some(rls) = config.section_mut::<TenancyConfig>().rls.as_mut() {
+                rls.guard_central = false;
+            }
+        })
+        .create()
+}
+
+async fn two_tenants_with_a_project_each() -> (tenancy::Tenant, tenancy::Tenant) {
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let beta = Tenants::create("beta", &[]).await.unwrap();
+    for tenant in [&acme, &beta] {
+        Tenancy::run(tenant, async { add_project("p").await })
+            .await
+            .unwrap();
+    }
+    (acme, beta)
+}
+
+#[laravel::test(app = create)]
+async fn a_query_on_a_tenant_table_with_the_central_connection_in_a_tenant_scope_is_refused(
+    app: Application,
+) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    two_tenants_with_a_project_each().await;
+
+    // The context names the tenant, the connection is the central one: what a job without
+    // `tenant_scoped` looks like.
+    laravel::context::add(Tenancy::CONTEXT_KEY, "acme".to_owned());
+    let mut refused = Vec::new();
+    for table in ["projects", "tasks", "comments"] {
+        match db::table(table).count().await {
+            Ok(n) => panic!("`{table}` answered with {n} rows"),
+            Err(error) => refused.push(error),
+        }
+    }
+    laravel::context::forget(Tenancy::CONTEXT_KEY);
+
+    for error in refused {
+        assert!(
+            matches!(
+                error.downcast_ref::<tenancy::Error>(),
+                Some(tenancy::Error::TenantScopeLostItsConnection { tenant, .. }) if tenant == "acme"
+            ),
+            "{error}"
+        );
+    }
+}
+
+#[laravel::test(app = create)]
+async fn the_central_connection_asked_for_on_purpose_still_sees_everything(app: Application) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    let (acme, _) = two_tenants_with_a_project_each().await;
+
+    let seen = Tenancy::run(&acme, async {
+        assert!(!Tenancy::in_central());
+        let all = Tenancy::central(async {
+            assert!(Tenancy::in_central());
+            db::table("projects").count().await.unwrap()
+        })
+        .await;
+        // The mark ends with the block.
+        assert!(!Tenancy::in_central());
+        all
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(seen, 2, "an administrator's view, on purpose");
+}
+
+#[laravel::test(app = create)]
+async fn the_central_mark_nests_and_does_not_reach_a_tenant_scope_inside_it(app: Application) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    let (acme, beta) = two_tenants_with_a_project_each().await;
+
+    Tenancy::central(async {
+        Tenancy::central(async { assert!(Tenancy::in_central()) }).await;
+        assert!(Tenancy::in_central(), "still inside the outer one");
+        // A tenant scope inside is still isolated by the policies.
+        assert_eq!(Tenancy::run(&beta, visible("projects")).await.unwrap(), 1);
+    })
+    .await;
+    assert!(!Tenancy::in_central());
+    let _ = acme;
+}
+
+#[laravel::test(app = create)]
+async fn queries_that_do_not_name_a_tenant_table_are_not_affected(app: Application) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    two_tenants_with_a_project_each().await;
+
+    laravel::context::add(Tenancy::CONTEXT_KEY, "acme".to_owned());
+    // The package's own tables, and a name that only looks like a tenant table.
+    let tenants = tenancy::Tenant::query().get().await;
+    let strings = db::query!("SELECT 'projects' AS name")
+        .scalar::<String>()
+        .await;
+    laravel::context::forget(Tenancy::CONTEXT_KEY);
+
+    assert_eq!(tenants.unwrap().len(), 2);
+    assert_eq!(strings.unwrap().as_deref(), Some("projects"));
+}
+
+#[laravel::test(app = create)]
+async fn administration_works_from_inside_a_tenant_scope(app: Application) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    let (acme, _) = two_tenants_with_a_project_each().await;
+
+    Tenancy::run(&acme, async {
+        // Both read and write tenant tables on the central connection, which is their job.
+        assert_eq!(Rls::plan().await.unwrap().len(), 3);
+        Rls::sync().await.unwrap();
+        Tenants::delete("beta").await.unwrap();
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        all_rows("projects").await,
+        1,
+        "beta's rows are gone, acme's stay"
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_table_added_later_is_guarded_after_the_next_sync(app: Application) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    two_tenants_with_a_project_each().await;
+    admin("CREATE TABLE attachments (id bigserial PRIMARY KEY, comment_id bigint NOT NULL REFERENCES comments(id), name text)").await;
+
+    laravel::context::add(Tenancy::CONTEXT_KEY, "acme".to_owned());
+    let before = db::table("attachments").count().await;
+    laravel::context::forget(Tenancy::CONTEXT_KEY);
+    assert!(before.is_ok(), "not known yet, so not guarded");
+
+    Rls::sync().await.unwrap();
+
+    laravel::context::add(Tenancy::CONTEXT_KEY, "acme".to_owned());
+    let after = db::table("attachments").count().await;
+    laravel::context::forget(Tenancy::CONTEXT_KEY);
+    assert!(after.is_err(), "known now");
+}
+
+#[laravel::test(app = without_the_guard)]
+async fn the_guard_can_be_turned_off(app: Application) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    two_tenants_with_a_project_each().await;
+
+    laravel::context::add(Tenancy::CONTEXT_KEY, "acme".to_owned());
+    let seen = db::table("projects").count().await;
+    laravel::context::forget(Tenancy::CONTEXT_KEY);
+
+    assert_eq!(
+        seen.unwrap(),
+        2,
+        "without the guard the lost scope sees every row"
+    );
+}
+
+#[laravel::test(app = with_queue)]
+async fn a_job_without_the_tenant_middleware_is_refused_and_one_with_it_sees_only_its_tenant(
+    app: Application,
+) {
+    if !common::rls_available() {
+        return;
+    }
+    ready(&app).await;
+    let (acme, _) = two_tenants_with_a_project_each().await;
+
+    Tenancy::run(&acme, async {
+        CountForgetful {
+            label: "forgetful".into(),
+        }
+        .dispatch()
+        .await
+        .unwrap();
+        CountScoped {
+            label: "scoped".into(),
+        }
+        .dispatch()
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+
+    let seen = outcomes();
+    assert!(
+        seen.iter().any(|line| line.starts_with("forgetful:refused")
+            && line.contains("lost its tenant connection")),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|line| line == "scoped:saw 1"), "{seen:?}");
+    assert!(
+        !seen.iter().any(|line| line == "forgetful:saw 2"),
+        "the forgetful job must not have read both tenants' rows: {seen:?}"
+    );
+}

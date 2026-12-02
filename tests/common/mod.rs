@@ -168,6 +168,11 @@ pub fn with_resources_and_queue(
     database_queue(with_resources(register), true, true)
 }
 
+/// [`with_rls`] with a real database queue.
+pub fn with_rls_and_queue() -> ApplicationBuilder {
+    database_queue(with_rls(), true, true)
+}
+
 /// [`with_database_queue`] over tenants whose migration always fails.
 pub fn with_database_queue_failing() -> ApplicationBuilder {
     database_queue(with_failing_migration(), true, true)

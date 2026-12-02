@@ -490,6 +490,15 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
     }
 
     async fn write_in_central<S: Model>(&self, id: &GlobalId, source: &S) -> laravel::Result<()> {
+        // Writing the central copy is the point: the central connection is meant, from any scope.
+        Tenancy::central(self.write_in_central_connection(id, source)).await
+    }
+
+    async fn write_in_central_connection<S: Model>(
+        &self,
+        id: &GlobalId,
+        source: &S,
+    ) -> laravel::Result<()> {
         let spec = &self.spec;
         let (update, create) = self.values_from(source, &spec.central, &spec.central_defaults, id);
         upsert(

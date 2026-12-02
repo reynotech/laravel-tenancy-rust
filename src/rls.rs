@@ -11,6 +11,7 @@
 //! the PHP `TableRLSManager`.
 
 use crate::config::{CENTRAL_CONNECTION, RlsConfig, TenancyConfig};
+use crate::tenancy::Tenancy;
 use laravel::db::{self, sqlx::AssertSqlSafe};
 
 /// Tables the role never gets: the package's own, and the framework's bookkeeping.
@@ -71,6 +72,15 @@ impl Rls {
     /// Create (or update) the role and the policies, so that the database matches the plan. It is
     /// safe to run again, and it is the way to cover a table that was added later.
     pub async fn sync() -> laravel::Result<RlsReport> {
+        let report = Tenancy::central(Self::sync_in_central()).await?;
+        // The guard against lost scopes learns of tables that were added.
+        if let Ok(tables) = laravel::resolve::<crate::rls_guard::RlsTables>().await {
+            tables.replace(report.tables.iter().map(|table| table.name.clone()));
+        }
+        Ok(report)
+    }
+
+    async fn sync_in_central() -> laravel::Result<RlsReport> {
         let config = settings()?;
         let tables = Self::plan().await?;
         let role = quote(&config.role);
@@ -144,6 +154,10 @@ impl Rls {
     /// Delete a tenant's rows from every tenant table, children first. It runs as the owner of
     /// the tables with the tenant spelled out, so it does not depend on the role existing yet.
     pub(crate) async fn delete_rows(tenant_id: &str) -> laravel::Result<()> {
+        Tenancy::central(Self::delete_rows_in_central(tenant_id)).await
+    }
+
+    async fn delete_rows_in_central(tenant_id: &str) -> laravel::Result<()> {
         let config = settings()?;
         let mut tables = Self::plan().await?;
         tables.sort_by(|a, b| b.depth.cmp(&a.depth).then(a.name.cmp(&b.name)));

@@ -14,6 +14,7 @@ pub fn service_provider() -> impl ServiceProvider {
             crate::cache::register(app.cache());
             crate::storage_disks::register(app);
             crate::resolvers_cache::register(app);
+            app.singleton(|_| async move { Ok(crate::rls_guard::RlsTables::default()) });
             app.mail()
                 .extend("tenant", |_, _| async { Ok(crate::mail::TenantSmtp) });
             if app
@@ -59,6 +60,7 @@ pub fn service_provider() -> impl ServiceProvider {
             }
             crate::rls_check()?;
             crate::sqlite_guard::register();
+            crate::rls_guard::boot().await?;
             let config = laravel::config::config();
             if config.section::<TenancyConfig>().check_driver_connections
                 && let Some(error) = crate::boot_check::error(&crate::boot_check::problems(

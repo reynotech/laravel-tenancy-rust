@@ -93,6 +93,11 @@ pub enum Error {
     #[error("the tenant has no mail settings")]
     #[status(500)]
     MailNotConfigured,
+    #[error(
+        "a query on tenant table `{table}` ran on the central connection inside the scope of tenant `{tenant}`: the work lost its tenant connection (a queued job without `tenant_scoped`?). Use `Tenancy::central(..)` if the central connection is meant"
+    )]
+    #[status(500)]
+    TenantScopeLostItsConnection { table: String, tenant: String },
     #[error("`ATTACH` is not allowed on a tenant connection")]
     #[status(403)]
     SqliteAttachRefused,

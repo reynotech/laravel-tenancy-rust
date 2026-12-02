@@ -1,7 +1,10 @@
 //! The core. PHP keeps "the current tenant" in global state (`tenancy()->initialize()`).
 //! Rust has none, so tenancy is a *scope*: everything inside the future given to
-//! [`Tenancy::run`] talks to the tenant's database, and the tenant id travels in the Laravel
-//! context, which `task::spawn`, queued jobs and log lines inherit.
+//! [`Tenancy::run`] talks to the tenant's database. The tenant id lives in two places: a task-local
+//! value, which is the truth for the task that entered the scope, and the Laravel context, which
+//! queued jobs, log lines and tasks started with `task::spawn` inherit. The context is shared by
+//! every task spawned from it ("clones share one context"), so two tasks that enter different
+//! tenants at once overwrite each other's context value; the task-local value keeps each task right.
 
 use crate::config::{CENTRAL_CONNECTION, TenancyConfig};
 use crate::events::{TenancyEnded, TenancyInitialized};
@@ -13,6 +16,11 @@ use std::future::Future;
 
 pub const CONTEXT_KEY: &str = "tenant_id";
 
+tokio::task_local! {
+    /// The tenant of the scope this task entered with `run_for`.
+    static SCOPE: String;
+}
+
 pub struct Tenancy;
 
 impl Tenancy {
@@ -21,7 +29,12 @@ impl Tenancy {
 
     /// Id of the tenant the current code runs for. `None` in the central context.
     pub fn tenant_id() -> Option<String> {
-        context::get::<String>(CONTEXT_KEY)
+        // The scope this task entered, else what the context carries (a job's tenant, a task that
+        // `task::spawn` started inside a scope).
+        SCOPE
+            .try_with(Clone::clone)
+            .ok()
+            .or_else(|| context::get::<String>(CONTEXT_KEY))
     }
 
     /// A broadcast channel name that belongs to the current tenant (`BroadcastChannelPrefix`):
@@ -76,7 +89,13 @@ impl Tenancy {
     /// context (no tenant id) or for an id that no longer exists, `work` runs as it is.
     pub async fn resume<F: Future>(work: F) -> laravel::Result<F::Output> {
         match Self::tenant().await? {
-            Some(tenant) => Self::run(&tenant, work).await,
+            Some(tenant) => {
+                let id = tenant.id.clone();
+                let output = Self::run(&tenant, work).await;
+                // The scope ended and took the id out of the context; it is this context's own id.
+                context::add(CONTEXT_KEY, id);
+                output
+            }
             None => Ok(work.await),
         }
     }
@@ -96,11 +115,18 @@ impl Tenancy {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
         let connection = Self::ensure_connection(&config, tenant_id).await?;
 
-        let _restore = Restore(Self::tenant_id());
+        let _restore = Restore {
+            // The enclosing scope of this task, not what the shared context says: a sibling task
+            // may have changed that a moment ago.
+            previous: SCOPE.try_with(Clone::clone).ok(),
+            ours: tenant_id.to_owned(),
+        };
         context::add(CONTEXT_KEY, tenant_id.to_owned());
         laravel::event::dispatch(TenancyInitialized(tenant_id.to_owned())).await?;
 
-        let output = db::using_connection(connection, work).await;
+        let output = SCOPE
+            .scope(tenant_id.to_owned(), db::using_connection(connection, work))
+            .await;
 
         laravel::event::dispatch(TenancyEnded(tenant_id.to_owned())).await?;
         Ok(output)
@@ -109,7 +135,16 @@ impl Tenancy {
     /// Run `work` against the central database, even from inside a tenant scope
     /// (the PHP `tenancy()->central(fn)`).
     pub async fn central<F: Future>(work: F) -> F::Output {
+        let _mark = CentralMark::enter();
         db::using_connection(CENTRAL_CONNECTION, work).await
+    }
+
+    /// Whether the code runs inside [`central`](Self::central): the central connection was asked for
+    /// on purpose. In row-level-security mode, work that merely lost its tenant connection is told
+    /// apart from this.
+    pub fn in_central() -> bool {
+        laravel::context::Context::current().is_some()
+            && context::get_hidden::<bool>(CENTRAL_MARK).unwrap_or(false)
     }
 
     /// What it takes to reach a tenant's database: its name (`tenancy_db_name`, else
@@ -200,12 +235,65 @@ impl Tenancy {
     }
 }
 
-/// Puts the previous tenant id back in the context when a scope ends, however it ends.
-struct Restore(Option<String>);
+/// The hidden context value that says the code is inside `Tenancy::central`.
+const CENTRAL_MARK: &str = "tenancy_central";
+
+/// Sets the central mark for the length of a `Tenancy::central`, and puts it back as it was after,
+/// so the mark nests and survives the future being dropped.
+struct CentralMark {
+    previous: bool,
+    active: bool,
+}
+
+impl CentralMark {
+    fn enter() -> Self {
+        // Without an application context there is nothing to mark (and reading one would panic).
+        if laravel::context::Context::current().is_none() {
+            return Self {
+                previous: false,
+                active: false,
+            };
+        }
+        let previous = context::get_hidden::<bool>(CENTRAL_MARK).unwrap_or(false);
+        context::add_hidden(CENTRAL_MARK, true);
+        Self {
+            previous,
+            active: true,
+        }
+    }
+}
+
+impl Drop for CentralMark {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        if self.previous {
+            context::add_hidden(CENTRAL_MARK, true);
+        } else {
+            context::forget_hidden(CENTRAL_MARK);
+        }
+    }
+}
+
+/// Puts the context back as it was when a scope ends, however it ends.
+struct Restore {
+    previous: Option<String>,
+    ours: String,
+}
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        match self.0.take() {
+        // A future can be dropped where there is no application context to write to.
+        if laravel::context::Context::current().is_none() {
+            return;
+        }
+        // Undo only what this scope did. If the context names another tenant now, a task that
+        // shares it entered a scope of its own, and that value is its to undo.
+        if context::get::<String>(CONTEXT_KEY).as_deref() != Some(self.ours.as_str()) {
+            return;
+        }
+        match self.previous.take() {
             Some(previous) => context::add(CONTEXT_KEY, previous),
             None => context::forget(CONTEXT_KEY),
         }

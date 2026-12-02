@@ -84,6 +84,11 @@ pub struct RlsConfig {
     pub pool_size: u32,
     /// Tables that the role never gets, besides the package's own and `migrations`.
     pub exclude: Vec<String>,
+    /// Refuse a query on a tenant table that runs on the central connection inside a tenant's scope
+    /// unless `Tenancy::central` asked for it. The central connection owns the tables, so row-level
+    /// security does not filter it: work that lost its tenant connection (a queued job that forgot
+    /// `tenant_scoped`) would otherwise read every tenant's rows. On by default.
+    pub guard_central: bool,
 }
 
 impl Default for RlsConfig {
@@ -97,6 +102,7 @@ impl Default for RlsConfig {
             schema: "public".into(),
             pool_size: 5,
             exclude: Vec::new(),
+            guard_central: true,
         }
     }
 }
@@ -112,6 +118,7 @@ impl std::fmt::Debug for RlsConfig {
             .field("schema", &self.schema)
             .field("pool_size", &self.pool_size)
             .field("exclude", &self.exclude)
+            .field("guard_central", &self.guard_central)
             .finish_non_exhaustive()
     }
 }

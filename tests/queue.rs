@@ -62,6 +62,8 @@ async fn resume_rebuilds_the_scope_from_the_context(app: Application) {
     })
     .await
     .unwrap();
+    // The tenant is the context's own, so it is still there once the scope has ended.
+    assert_eq!(Tenancy::tenant_id().as_deref(), Some("acme"));
     laravel::context::forget(Tenancy::CONTEXT_KEY);
 
     assert_eq!(Tenancy::run(&acme, common::note_count()).await.unwrap(), 1);
@@ -204,5 +206,78 @@ async fn a_job_that_carries_a_model_is_restored_before_the_tenant_scope_exists(a
         Tenancy::run(&acme, common::note_count()).await.unwrap(),
         1,
         "only the original note: `handle` did not run"
+    );
+}
+
+/// Tasks started with `task::spawn` share one context ("clones share one context"). Two of them
+/// inside different tenants at the same moment must each see their own tenant, and the context must
+/// end up as it was found. The order is forced: acme enters first, beta second, acme leaves first and
+/// beta last, which is the order that used to leave acme's id behind.
+#[laravel::test(app = create)]
+async fn sibling_tasks_in_different_tenants_do_not_overwrite_each_other(app: Application) {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let beta = Tenants::create("beta", &[]).await.unwrap();
+    let (acme_in, beta_in, acme_out) = (
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    );
+
+    let first = {
+        let (acme_in, beta_in, acme_out) = (acme_in.clone(), beta_in.clone(), acme_out.clone());
+        laravel::task::spawn(async move {
+            let seen = Tenancy::run(&acme, async {
+                acme_in.notify_one();
+                beta_in.notified().await;
+                db::query!("INSERT INTO notes (body) VALUES ('mine')")
+                    .statement()
+                    .await
+                    .unwrap();
+                (Tenancy::tenant_id(), common::note_count().await)
+            })
+            .await
+            .unwrap();
+            acme_out.notify_one();
+            seen
+        })
+    };
+    let second = laravel::task::spawn(async move {
+        acme_in.notified().await;
+        Tenancy::run(&beta, async {
+            beta_in.notify_one();
+            // acme has entered and now leaves; this task is still inside beta.
+            acme_out.notified().await;
+            let in_the_context = laravel::context::get::<String>(Tenancy::CONTEXT_KEY);
+            (
+                Tenancy::tenant_id(),
+                common::note_count().await,
+                in_the_context,
+            )
+        })
+        .await
+        .unwrap()
+    });
+    let first = first.await.unwrap();
+    let second = second.await.unwrap();
+
+    assert_eq!(first, (Some("acme".to_owned()), 1));
+    assert_eq!(second.0.as_deref(), Some("beta"));
+    assert_eq!(second.1, 0, "beta has none of acme's rows");
+    assert_eq!(
+        second.2.as_deref(),
+        Some("beta"),
+        "acme leaving did not take beta's id out of the context"
+    );
+    assert!(
+        Tenancy::tenant_id().is_none(),
+        "the parent is still central"
+    );
+    assert!(
+        !laravel::context::has(Tenancy::CONTEXT_KEY),
+        "and the shared context was left clean, not with acme's id"
     );
 }
