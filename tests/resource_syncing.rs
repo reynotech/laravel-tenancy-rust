@@ -17,6 +17,7 @@ pub struct CentralMember {
     pub email: String,
     pub password: String,
     pub role: Option<String>,
+    pub deleted_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -30,6 +31,7 @@ pub struct Member {
     pub email: String,
     pub password: String,
     pub role: String,
+    pub deleted_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -44,7 +46,7 @@ static RESOURCE_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn sync() -> ResourceSync<CentralMember, Member> {
     ResourceSync::new()
-        .columns(["name", "email"])
+        .columns(["name", "email", "deleted_at"])
         .creation_columns(["password"])
         .tenant_default("role", "member")
         .central_default("role", "from-tenant")
@@ -724,4 +726,166 @@ async fn syncing_refreshes_updated_at_of_the_copy(app: Application) {
 
     let copy = in_tenant("acme", &id).await.unwrap();
     assert!(copy.updated_at > long_ago, "updated_at moved forward");
+}
+
+// ---- soft deletes: `deleted_at` is a synced column like any other
+
+#[laravel::test(app = create_app)]
+async fn a_soft_delete_and_its_restore_travel_like_any_other_column(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("soft");
+    let mut ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    let when = Timestamp::now();
+    laravel::model::update!(ada {
+        deleted_at: Some(when)
+    })
+    .await
+    .unwrap();
+    for tenant in ["acme", "beta"] {
+        let copy = in_tenant(tenant, &id)
+            .await
+            .expect("the copy is still there");
+        assert!(copy.deleted_at.is_some(), "{tenant}: soft deleted");
+    }
+
+    laravel::model::update!(ada { deleted_at: None })
+        .await
+        .unwrap();
+    for tenant in ["acme", "beta"] {
+        let copy = in_tenant(tenant, &id).await.unwrap();
+        assert!(copy.deleted_at.is_none(), "{tenant}: restored");
+    }
+}
+
+#[laravel::test(app = create_app)]
+async fn a_soft_delete_in_a_tenant_reaches_central_and_the_other_tenants(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("softtenant");
+    let ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    Tenancy::run_for("acme", async {
+        let mut member = Member::query()
+            .filter(Member::global_id.eq(id.clone()))
+            .sole()
+            .await
+            .unwrap();
+        laravel::model::update!(member {
+            deleted_at: Some(Timestamp::now())
+        })
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+
+    assert!(central(&id).await.unwrap().deleted_at.is_some());
+    assert!(in_tenant("beta", &id).await.unwrap().deleted_at.is_some());
+}
+
+#[laravel::test(app = create_app)]
+async fn a_real_delete_is_the_force_delete_and_removes_the_copies(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("acme", &[]).await.unwrap();
+    let id = gid("force");
+    let mut ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    laravel::model::update!(ada {
+        deleted_at: Some(Timestamp::now())
+    })
+    .await
+    .unwrap();
+    assert!(
+        in_tenant("acme", &id).await.is_some(),
+        "soft deleted, not gone"
+    );
+
+    // `delete` on the model removes the row, which is what `forceDelete` is in PHP.
+    central(&id).await.unwrap().delete().await.unwrap();
+
+    assert!(in_tenant("acme", &id).await.is_none());
+    assert!(mappings(&id).await.is_empty());
+}
+
+// ---- bulk writes raise no model events: resync by hand
+
+#[laravel::test(app = create_app)]
+async fn a_bulk_write_is_not_synced_until_it_is_resynced(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("bulk");
+    let ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    db::table("members")
+        .connection(tenancy::CENTRAL_CONNECTION)
+        .filter(db::col("global_id").eq(id.clone()))
+        .update(db::Values::new().set("name", "bulk renamed"))
+        .await
+        .unwrap();
+    assert_eq!(
+        in_tenant("acme", &id).await.unwrap().name,
+        "ada",
+        "no event, no sync"
+    );
+
+    let row = central(&id).await.unwrap();
+    sync().resync_from_central(&row).await.unwrap();
+
+    for tenant in ["acme", "beta"] {
+        assert_eq!(
+            in_tenant(tenant, &id).await.unwrap().name,
+            "bulk renamed",
+            "{tenant}"
+        );
+    }
+}
+
+#[laravel::test(app = create_app)]
+async fn a_bulk_write_in_a_tenant_is_resynced_from_that_tenant(app: Application) {
+    common::prepare(&app).await;
+    for tenant in ["acme", "beta"] {
+        Tenants::create(tenant, &[]).await.unwrap();
+    }
+    let id = gid("bulktenant");
+    let ada = new_central(&id, "ada").await;
+    sync().attach(&ada, "acme").await.unwrap();
+    sync().attach(&ada, "beta").await.unwrap();
+
+    let row = Tenancy::run_for("acme", async {
+        db::table("members")
+            .filter(db::col("global_id").eq(id.clone()))
+            .update(db::Values::new().set("name", "from acme"))
+            .await
+            .unwrap();
+        let row = Member::query()
+            .filter(Member::global_id.eq(id.clone()))
+            .sole()
+            .await
+            .unwrap();
+        sync().resync_from_tenant(&row).await.unwrap();
+        row
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(central(&id).await.unwrap().name, "from acme");
+    assert_eq!(in_tenant("beta", &id).await.unwrap().name, "from acme");
+
+    // Outside a tenant scope there is nothing to push from.
+    let error = sync().resync_from_tenant(&row).await.unwrap_err();
+    assert!(error.to_string().contains("tenant scope"), "{error}");
 }

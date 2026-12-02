@@ -101,3 +101,10 @@ pub struct TenantProvisioningFailed {
     pub tenant_id: String,
     pub message: String,
 }
+
+/// A queued deletion (`Tenants::delete_queued`) failed for good. The tenant is still there, hidden.
+#[derive(Clone, Debug)]
+pub struct TenantDeletionFailed {
+    pub tenant_id: String,
+    pub message: String,
+}

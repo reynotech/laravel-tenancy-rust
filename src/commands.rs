@@ -22,7 +22,7 @@ impl TenantsOption {
             return Ok(Tenants::all()
                 .await?
                 .into_iter()
-                .filter(|tenant| !tenant.is_provisioning())
+                .filter(|tenant| !tenant.is_provisioning() && !tenant.is_deleting())
                 .collect());
         }
         let mut selected = Vec::with_capacity(self.tenants.len());
@@ -87,6 +87,9 @@ impl Command for TenantsList {
             }
             if tenant.is_provisioning() {
                 parts.push("(provisioning)".to_owned());
+            }
+            if tenant.is_deleting() {
+                parts.push("(deleting)".to_owned());
             }
             console.line(parts.join("  "));
         }
@@ -450,6 +453,45 @@ impl Command for TenantsLink {
                 let link = crate::links::StorageLinks::link(&tenant.id)?;
                 console.line(format!("  {}: {}", tenant.id, link.display()));
             }
+        }
+        Ok(0)
+    }
+}
+
+/// `tenants:delete`: delete one tenant, in line or in a queued job.
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "tenants:delete",
+    about = "Delete a tenant: its rows, domains, files and database (destroys its data)"
+)]
+pub struct TenantsDelete {
+    tenant: String,
+    /// Required: the tenant's data is destroyed.
+    #[arg(long)]
+    force: bool,
+    /// Hide the tenant now and delete it in a queued job.
+    #[arg(long)]
+    queue: bool,
+}
+
+impl Command for TenantsDelete {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        if !self.force {
+            console.error("This destroys the tenant's data. Run it again with --force.");
+            return Ok(1);
+        }
+        if self.queue {
+            Tenants::delete_queued(&self.tenant).await?;
+            console.info(format!(
+                "Tenant `{}` is hidden and queued for deletion.",
+                self.tenant
+            ));
+        } else {
+            if Tenants::find(&self.tenant).await?.is_none() {
+                return Err(crate::Error::NoSuchTenant(self.tenant).into());
+            }
+            Tenants::delete(&self.tenant).await?;
+            console.info(format!("Tenant `{}` deleted.", self.tenant));
         }
         Ok(0)
     }

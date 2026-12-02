@@ -102,6 +102,9 @@ pub enum Error {
     #[error("tenant `{0}` is still being set up")]
     #[status(503)]
     TenantIsProvisioning(String),
+    #[error("tenant `{0}` is being deleted")]
+    #[status(404)]
+    TenantIsDeleting(String),
     #[error("{0} cannot be combined with {1}")]
     #[status(422)]
     CannotCombine(&'static str, &'static str),
@@ -124,6 +127,7 @@ impl Error {
                 | Self::TenantNotFound(_)
                 | Self::TenantIsPending(_)
                 | Self::TenantIsProvisioning(_)
+                | Self::TenantIsDeleting(_)
                 | Self::MissingTenantIdentifier
                 | Self::CentralDomain(_)
                 | Self::NotACentralDomain(_)

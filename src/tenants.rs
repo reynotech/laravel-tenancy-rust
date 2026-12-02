@@ -27,13 +27,16 @@ pub const MAINTENANCE_KEY: &str = "maintenance_mode";
 /// Present in a tenant's `data` while its database is being made by a queued job
 /// (`NewTenant::queued`); removed when the job is done.
 pub const PROVISIONING_KEY: &str = "tenancy_provisioning";
+/// Present in a tenant's `data` from `Tenants::delete_queued` until the job has removed it.
+pub const DELETING_KEY: &str = "tenancy_deleting";
 
 /// Entries of `data` that the generic setters refuse: each has a method of its own.
-const RESERVED_KEYS: [&str; 4] = [
+const RESERVED_KEYS: [&str; 5] = [
     DATABASE_NAME_KEY,
     MAINTENANCE_KEY,
     DATABASE_CREDENTIALS_KEY,
     PROVISIONING_KEY,
+    DELETING_KEY,
 ];
 
 /// Key of the `data` entry that holds a tenant's database role, encrypted.
@@ -262,9 +265,12 @@ impl Tenants {
         if config.rls.is_some() && new.data.contains_key(DATABASE_NAME_KEY) {
             return Err(Error::NotInRlsMode("a database name of its own").into());
         }
-        for reserved in [MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY, PROVISIONING_KEY] {
-            if new.data.contains_key(reserved) {
-                return Err(Error::ReservedDataKey(reserved.to_owned()).into());
+        for reserved in RESERVED_KEYS
+            .iter()
+            .filter(|key| **key != DATABASE_NAME_KEY)
+        {
+            if new.data.contains_key(*reserved) {
+                return Err(Error::ReservedDataKey((*reserved).to_owned()).into());
             }
         }
         if new.queued && new.pending {
@@ -683,7 +689,9 @@ impl Tenants {
         let tenants = Self::all()
             .await?
             .into_iter()
-            .filter(|tenant| !tenant.is_pending() && !tenant.is_provisioning())
+            .filter(|tenant| {
+                !tenant.is_pending() && !tenant.is_provisioning() && !tenant.is_deleting()
+            })
             .collect();
         Self::run_for_each(tenants, work).await
     }
@@ -970,6 +978,44 @@ impl Tenants {
         // Bulk deletes skip model events, so drop the cached resolutions by hand.
         crate::resolvers::forget_cached().await?;
         laravel::event::dispatch(TenantDeleted(id.to_owned())).await
+    }
+
+    /// Delete a tenant in a queued job instead of during the call: the tenant stops being served
+    /// at once (404 on its domains and by id), and the job then removes its files, database and
+    /// rows exactly as [`delete`](Self::delete) does, with its events. The job tries three times.
+    /// If it still fails, `TenantDeletionFailed` is dispatched and the tenant stays hidden; call
+    /// this again (or `delete`) to retry. Calling it for a tenant already marked is allowed.
+    pub async fn delete_queued(id: &str) -> laravel::Result<()> {
+        assert_safe(id)?;
+        let tenant = Self::find(id)
+            .await?
+            .ok_or_else(|| Error::NoSuchTenant(id.to_owned()))?;
+        let was_marked = tenant.is_deleting();
+        if !was_marked {
+            Self::edit_data(id, |data| {
+                data.insert(
+                    DELETING_KEY.to_owned(),
+                    serde_json::json!({ "since": Timestamp::now().to_string() }),
+                );
+            })
+            .await?;
+        }
+        let queued = crate::provisioning::DeprovisionTenant {
+            tenant_id: id.to_owned(),
+        }
+        .dispatch()
+        .await;
+        if let Err(error) = queued {
+            // Nothing will delete it, so do not leave it hidden.
+            if !was_marked {
+                Self::edit_data(id, |data| {
+                    data.remove(DELETING_KEY);
+                })
+                .await?;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Delete `tenants/<id>/` on the configured storage disk, if there is one (`DeleteTenantStorage`).

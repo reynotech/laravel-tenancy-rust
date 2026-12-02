@@ -132,6 +132,9 @@ pub async fn by_domain(host: &str) -> laravel::Result<String> {
                 Some(tenant) if tenant.is_provisioning() => {
                     Err(Error::TenantIsProvisioning(tenant.id).into())
                 }
+                Some(tenant) if tenant.is_deleting() => {
+                    Err(Error::TenantIsDeleting(tenant.id).into())
+                }
                 _ => Ok(Some(domain.tenant_id)),
             }
         })
@@ -182,6 +185,9 @@ pub async fn by_tenant_id(id: &str) -> laravel::Result<String> {
                 }
                 Some(tenant) if tenant.is_provisioning() => {
                     Err(Error::TenantIsProvisioning(tenant.id).into())
+                }
+                Some(tenant) if tenant.is_deleting() => {
+                    Err(Error::TenantIsDeleting(tenant.id).into())
                 }
                 Some(tenant) => Ok(Some(tenant.id)),
                 None => Ok(None),

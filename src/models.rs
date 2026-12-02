@@ -42,6 +42,14 @@ impl Tenant {
             .is_some_and(|value| !value.is_null())
     }
 
+    /// Whether a queued deletion (`Tenants::delete_queued`) has hidden the tenant.
+    pub fn is_deleting(&self) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| data.0.get(crate::tenants::DELETING_KEY))
+            .is_some_and(|value| !value.is_null())
+    }
+
     /// Whether the tenant is still in the pending pool.
     pub fn is_pending(&self) -> bool {
         self.pending_since.is_some()

@@ -113,6 +113,11 @@ dispatched. If a step fails the tenant is deleted again and `TenantProvisioningF
 dispatched. It needs a queue worker, pinned to a central connection like any database queue
 (`tenants:create --queue` does the same from the console).
 
+**Queued deletion.** `Tenants::delete_queued(id)` hides the tenant at once (404) and a queued job
+deletes it as `Tenants::delete` does, with the same events; if it fails for good,
+`TenantDeletionFailed` is dispatched and the tenant stays hidden until you call it again.
+`tenants:delete <id> --force [--queue]` does the same from the console.
+
 **Cache.** A `tenant` cache driver that wraps any store you configure and namespaces its keys per
 tenant. Flushing inside a tenant forgets only that tenant's keys.
 
@@ -170,8 +175,12 @@ A change in the central row reaches every tenant that holds a copy. A change in 
 the central row and the other tenants. Deleting the central row deletes the copies; deleting a
 copy only removes that tenant from the mapping (`tenant_resources`). Syncing writes with the query
 builder, so it never raises model events and cannot loop; your own bulk writes are not synced
-because the framework raises no events for them. Set the global id yourself when you create a
-row (`tenancy::generate_global_id()`).
+because the framework raises no events for them (see below). Set the global id yourself when you
+create a row (`tenancy::generate_global_id()`).
+
+Soft deletes are an ordinary synced column (`deleted_at` in `.columns([..])`): deleting and
+restoring reach every copy, and a real `delete` is the force delete. After a bulk write, which the
+framework raises no events for, call `resync_from_central(&row)` or `resync_from_tenant(&row)`.
 
 **Single database with row-level security (PostgreSQL).** Instead of a database per tenant, all
 tenants share one database and PostgreSQL filters the rows, so no model needs a scope:
@@ -199,7 +208,7 @@ small pool (`rls.pool_size`).
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,
 `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`,
 `TenantMaintenanceModeEnabled/Disabled`, `TenancyInitialized`, `TenancyEnded`,
-`StorageDiskFailed`, `TenantProvisioningFailed`, `ResourceAttached`, `ResourceDetached`, `ResourceSynced`. A listener that
+`StorageDiskFailed`, `TenantProvisioningFailed`, `TenantDeletionFailed`, `ResourceAttached`, `ResourceDetached`, `ResourceSynced`. A listener that
 fails stops the step and the creation rolls back.
 
 ## Commands

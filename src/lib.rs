@@ -47,7 +47,7 @@ mod tenants;
 pub use assets::tenant_asset;
 pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{
-    TenantsCreate, TenantsDown, TenantsImpersonationPurge, TenantsLink, TenantsList,
+    TenantsCreate, TenantsDelete, TenantsDown, TenantsImpersonationPurge, TenantsLink, TenantsList,
     TenantsMigrate, TenantsMigrateFresh, TenantsOption, TenantsPendingClear, TenantsPendingCreate,
     TenantsRls, TenantsSeed, TenantsUp,
 };
@@ -59,8 +59,8 @@ pub use events::{
     CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
     DatabaseSeeded, DeletingDatabase, DeletingTenant, MigratingDatabase, PendingTenantCreated,
     PendingTenantPulled, ResourceAttached, ResourceDetached, ResourceSynced, StorageDiskFailed,
-    TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted, TenantMaintenanceModeDisabled,
-    TenantMaintenanceModeEnabled, TenantProvisioningFailed,
+    TenancyEnded, TenancyInitialized, TenantCreated, TenantDeleted, TenantDeletionFailed,
+    TenantMaintenanceModeDisabled, TenantMaintenanceModeEnabled, TenantProvisioningFailed,
 };
 pub use filesystem::TenantDisk;
 pub use impersonation::{Claim, Impersonation, ImpersonationToken};
@@ -76,7 +76,7 @@ pub use middleware::{
 };
 pub use models::{Domain, Tenant};
 pub use provider::service_provider;
-pub use provisioning::ProvisionTenant;
+pub use provisioning::{DeprovisionTenant, ProvisionTenant};
 pub use queue::tenant_scoped;
 pub use redirect::{redirect_to_domain, url_on_domain};
 pub use resolvers::{
@@ -90,6 +90,6 @@ pub use storage_disks::{
 };
 pub use tenancy::Tenancy;
 pub use tenants::{
-    DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DatabaseCredentials, MAINTENANCE_KEY, NewTenant,
-    PROVISIONING_KEY, Tenants,
+    DATABASE_CREDENTIALS_KEY, DATABASE_NAME_KEY, DELETING_KEY, DatabaseCredentials,
+    MAINTENANCE_KEY, NewTenant, PROVISIONING_KEY, Tenants,
 };

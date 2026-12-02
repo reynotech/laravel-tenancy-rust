@@ -10,6 +10,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("password");
             // Only tenants have a role: it is not synced.
             table.string("role");
+            // Soft deletes are a plain synced column.
+            table.timestamp("deleted_at").nullable();
             table.timestamps();
         })
         .await

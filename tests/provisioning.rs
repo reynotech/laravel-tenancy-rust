@@ -4,9 +4,10 @@ use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tenancy::{
-    Error, NewTenant, PROVISIONING_KEY, Tenancy, TenantCreated, TenantProvisioningFailed, Tenants,
-    initialize_by_domain,
+    DELETING_KEY, DeletingTenant, DeprovisionTenant, Error, NewTenant, PROVISIONING_KEY, Tenancy,
+    TenantCreated, TenantDeletionFailed, TenantProvisioningFailed, Tenants, initialize_by_domain,
 };
 
 pub async fn whoami() -> String {
@@ -24,7 +25,28 @@ fn routes(routing: &mut laravel::routing::Routing, _: &laravel::config::Config) 
 /// `created:<id>` and `failed:<id>:<message>`, in the order they were dispatched.
 static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// While set, deleting the tenant `qfail` fails: a listener of `DeletingTenant` refuses it.
+static REFUSE_DELETE: AtomicBool = AtomicBool::new(false);
+
 fn register(app: &mut laravel::container::Registrar) {
+    app.events()
+        .listen_at_dispatch(|event: Event<DeletingTenant>| {
+            let refuse = event.0 == "qfail" && REFUSE_DELETE.load(Ordering::SeqCst);
+            async move {
+                if refuse {
+                    return Err(laravel::Error::msg("deletion refused on purpose"));
+                }
+                Ok(())
+            }
+        });
+    app.events()
+        .listen_at_dispatch(|event: Event<TenantDeletionFailed>| {
+            let line = format!("deletefailed:{}:{}", event.tenant_id, event.message);
+            async move {
+                EVENTS.lock().unwrap().push(line);
+                Ok(())
+            }
+        });
     app.events()
         .listen_at_dispatch(|event: Event<TenantCreated>| {
             let line = format!("created:{}", event.0.id);
@@ -350,4 +372,203 @@ async fn the_command_can_queue_a_tenant(app: Application) {
             .unwrap()
             .is_provisioning()
     );
+}
+
+// ---- queued deletion
+
+#[laravel::test(app = queued_app)]
+async fn a_queued_deletion_hides_the_tenant_at_once_and_keeps_its_data_until_the_job_runs(
+    app: Application,
+) {
+    common::prepare(&app).await;
+    Tenants::create("ready", &["ready.test"]).await.unwrap();
+    Tenants::create("qn", &["qn.test"]).await.unwrap();
+
+    Tenants::delete_queued("qn").await.unwrap();
+
+    let tenant = Tenants::find("qn").await.unwrap().expect("still there");
+    assert!(tenant.is_deleting());
+    assert!(common::database_exists("qn").await, "the job has not run");
+    app.get("http://qn.test/whoami").await.assert_status(404);
+    app.get("http://ready.test/whoami").await.assert_ok();
+    let by_id = tenancy::resolve_tenant_id("qn").await.unwrap_err();
+    assert!(
+        matches!(
+            by_id.downcast_ref::<Error>(),
+            Some(Error::TenantIsDeleting(_))
+        ),
+        "{by_id}"
+    );
+    let ids = Tenants::run_for_all(|tenant| async move { Ok(tenant.id) })
+        .await
+        .unwrap();
+    assert_eq!(ids, ["ready"], "bulk helpers skip it");
+    app.command("tenants:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("qn  qn.test  (deleting)");
+    app.command("tenants:migrate")
+        .await
+        .assert_successful()
+        .assert_output_contains("Tenant: ready")
+        .assert_output_missing("Tenant: qn");
+}
+
+#[laravel::test(app = queued_app)]
+async fn the_worker_deletes_the_tenant_with_its_database_and_domains(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("ready", &["ready.test"]).await.unwrap();
+    Tenants::create("qo", &["qo.test"]).await.unwrap();
+
+    Tenants::delete_queued("qo").await.unwrap();
+    work(&app).await.assert_successful();
+
+    assert!(Tenants::find("qo").await.unwrap().is_none());
+    assert!(Tenants::domains("qo").await.unwrap().is_empty());
+    assert!(!common::database_exists("qo").await);
+    assert!(
+        Tenants::find("ready").await.unwrap().is_some(),
+        "others are untouched"
+    );
+    app.get("http://ready.test/whoami").await.assert_ok();
+}
+
+#[laravel::test(app = queued_app)]
+async fn the_job_leaves_a_tenant_that_was_not_marked(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("qp", &[]).await.unwrap();
+
+    // The job on its own, without `delete_queued` having marked the tenant.
+    DeprovisionTenant {
+        tenant_id: "qp".into(),
+    }
+    .dispatch()
+    .await
+    .unwrap();
+    work(&app).await.assert_successful();
+
+    assert!(Tenants::find("qp").await.unwrap().is_some());
+    // And a tenant that is already gone is not an error.
+    DeprovisionTenant {
+        tenant_id: "never-existed".into(),
+    }
+    .dispatch()
+    .await
+    .unwrap();
+    work(&app).await.assert_successful();
+}
+
+#[laravel::test(app = queued_app)]
+async fn a_deletion_that_keeps_failing_is_reported_and_can_be_retried(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("qfail", &["qfail.test"]).await.unwrap();
+    REFUSE_DELETE.store(true, Ordering::SeqCst);
+
+    Tenants::delete_queued("qfail").await.unwrap();
+    for _ in 0..4 {
+        work(&app).await;
+    }
+
+    let failure = EVENTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|line| line.starts_with("deletefailed:qfail:"))
+        .cloned()
+        .expect("TenantDeletionFailed was dispatched");
+    assert!(failure.contains("refused on purpose"), "{failure}");
+    let tenant = Tenants::find("qfail").await.unwrap().expect("still there");
+    assert!(tenant.is_deleting(), "and still hidden");
+    app.get("http://qfail.test/whoami").await.assert_status(404);
+
+    // The cause is gone: asking again finishes the job.
+    REFUSE_DELETE.store(false, Ordering::SeqCst);
+    Tenants::delete_queued("qfail").await.unwrap();
+    work(&app).await.assert_successful();
+    assert!(Tenants::find("qfail").await.unwrap().is_none());
+}
+
+#[laravel::test(app = broken_queue_app)]
+async fn when_the_deletion_cannot_be_queued_the_tenant_is_not_left_hidden(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("qq", &["qq.test"]).await.unwrap();
+
+    assert!(
+        Tenants::delete_queued("qq").await.is_err(),
+        "the queue has no `jobs` table"
+    );
+
+    assert!(!Tenants::find("qq").await.unwrap().unwrap().is_deleting());
+    app.get("http://qq.test/whoami").await.assert_ok();
+}
+
+#[laravel::test(app = sync_app)]
+async fn with_the_sync_queue_a_queued_deletion_is_done_when_the_call_returns(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("qr", &["qr.test"]).await.unwrap();
+
+    Tenants::delete_queued("qr").await.unwrap();
+
+    assert!(Tenants::find("qr").await.unwrap().is_none());
+    assert!(!common::database_exists("qr").await);
+}
+
+#[laravel::test(app = queued_app)]
+async fn deleting_something_that_does_not_exist_or_is_unsafe_is_refused(app: Application) {
+    common::prepare(&app).await;
+
+    let missing = Tenants::delete_queued("nobody").await.unwrap_err();
+    assert!(
+        matches!(
+            missing.downcast_ref::<Error>(),
+            Some(Error::NoSuchTenant(_))
+        ),
+        "{missing}"
+    );
+    let unsafe_id = Tenants::delete_queued("../x").await.unwrap_err();
+    assert!(
+        matches!(unsafe_id.downcast_ref::<Error>(), Some(Error::InvalidId(_))),
+        "{unsafe_id}"
+    );
+
+    Tenants::create("qs", &[]).await.unwrap();
+    let forged = Tenants::set("qs", DELETING_KEY, "x").await.unwrap_err();
+    assert!(
+        matches!(
+            forged.downcast_ref::<Error>(),
+            Some(Error::ReservedDataKey(_))
+        ),
+        "{forged}"
+    );
+}
+
+#[laravel::test(app = queued_app)]
+async fn the_delete_command_asks_for_force_and_can_queue(app: Application) {
+    common::prepare(&app).await;
+    Tenants::create("qt", &["qt.test"]).await.unwrap();
+    Tenants::create("qu", &["qu.test"]).await.unwrap();
+
+    app.command("tenants:delete qt").await.assert_failed();
+    assert!(
+        Tenants::find("qt").await.unwrap().is_some(),
+        "nothing without --force"
+    );
+
+    app.command("tenants:delete qt --force")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("deleted");
+    assert!(Tenants::find("qt").await.unwrap().is_none());
+
+    app.command("tenants:delete qu --force --queue")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("queued for deletion");
+    assert!(Tenants::find("qu").await.unwrap().unwrap().is_deleting());
+    work(&app).await.assert_successful();
+    assert!(Tenants::find("qu").await.unwrap().is_none());
+
+    app.command("tenants:delete nobody --force")
+        .await
+        .assert_failed();
 }

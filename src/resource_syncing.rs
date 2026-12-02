@@ -24,7 +24,8 @@
 //!
 //! Syncing writes with the query builder, which dispatches no model events and runs no hooks, so
 //! a synced write can never trigger another sync. The same goes for your own bulk writes
-//! (`query().update(..)`): the framework emits no model events for them, so they are not synced.
+//! (`query().update(..)`): the framework emits no model events for them, so they are not synced
+//! until you call `resync_from_central` or `resync_from_tenant`.
 
 use crate::config::CENTRAL_CONNECTION;
 use crate::events::{ResourceAttached, ResourceDetached, ResourceSynced};
@@ -316,6 +317,25 @@ impl<C: Model, T: Model> ResourceSync<C, T> {
             tenant_id: tenant_id.to_owned(),
         })
         .await
+    }
+
+    /// Push a central row to every tenant that holds a copy, as a model write would. Use it after a
+    /// bulk write (`query().update(..)`, `insert`, `upsert`), which the framework raises no model
+    /// events for, so nothing was synced by itself. Pass the row as it is now in the database.
+    pub async fn resync_from_central(&self, central: &C) -> laravel::Result<()> {
+        self.central_saved(central).await
+    }
+
+    /// Push a tenant's row to the central database and the other tenants, as a model write would.
+    /// Call it inside that tenant's scope, after a bulk write. Outside a tenant scope there is no
+    /// tenant to push from, which is an error here (a model event outside one is just ignored).
+    pub async fn resync_from_tenant(&self, row: &T) -> laravel::Result<()> {
+        if Tenancy::tenant_id().is_none() {
+            return Err(laravel::Error::msg(
+                "resource syncing: `resync_from_tenant` needs a tenant scope (`Tenancy::run`)",
+            ));
+        }
+        self.tenant_saved(row).await
     }
 
     /// The ids of the tenants that hold a copy of this central row.
