@@ -63,6 +63,9 @@ pub enum Error {
     #[error("tenant `{0}` does not exist")]
     #[status(404)]
     NoSuchTenant(String),
+    #[error("`ATTACH` is not allowed on a tenant connection")]
+    #[status(403)]
+    SqliteAttachRefused,
     #[error("tenant `{0}` is under maintenance")]
     #[status(503)]
     TenantInMaintenance(String),

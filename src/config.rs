@@ -113,6 +113,14 @@ pub struct TenancyConfig {
     /// still using it (another worker, a console). Without it the drop fails while a session is
     /// open. Off by default, because it cuts off whatever those sessions were doing.
     pub force_drop_database: bool,
+    /// Refuse to boot when a database-backed session, queue or cache driver would follow the
+    /// tenant's connection (see `boot_check`). Turn it off only if you know those tables exist in
+    /// every tenant database and want them there.
+    pub check_driver_connections: bool,
+    /// Refuse `ATTACH DATABASE` on tenant SQLite connections (`DisallowSqliteAttach` in PHP): a
+    /// statement that reaches the connection from user input could otherwise open another
+    /// tenant's file. On by default.
+    pub disallow_sqlite_attach: bool,
     /// Scheme of the URLs `Tenants::url` builds.
     pub tenant_url_scheme: String,
     /// Port of the URLs `Tenants::url` builds. `None` leaves it out.
@@ -149,6 +157,8 @@ impl Default for TenancyConfig {
             storage_disk: None,
             id_generator: IdGenerator::None,
             force_drop_database: false,
+            check_driver_connections: true,
+            disallow_sqlite_attach: true,
             tenant_url_scheme: "https".into(),
             tenant_url_port: None,
             database_users: false,
@@ -193,6 +203,8 @@ impl TenancyConfig {
             storage_disk: env.get("TENANCY_STORAGE_DISK"),
             id_generator: defaults.id_generator,
             force_drop_database: env.get("TENANCY_FORCE_DROP_DATABASE").unwrap_or(false),
+            check_driver_connections: env.get("TENANCY_CHECK_DRIVER_CONNECTIONS").unwrap_or(true),
+            disallow_sqlite_attach: env.get("TENANCY_DISALLOW_SQLITE_ATTACH").unwrap_or(true),
             tenant_url_scheme: env
                 .get("TENANCY_URL_SCHEME")
                 .unwrap_or(defaults.tenant_url_scheme),
@@ -243,6 +255,13 @@ impl TenancyConfig {
 
     pub fn connection_name(&self, tenant_id: &str) -> String {
         format!("{}{}", self.connection_prefix, tenant_id)
+    }
+
+    /// Whether `name` is a runtime connection this package registered for a tenant.
+    pub fn is_tenant_connection(&self, name: &str) -> bool {
+        !self.connection_prefix.is_empty()
+            && name != CENTRAL_CONNECTION
+            && name.starts_with(&self.connection_prefix)
     }
 
     pub fn tenant_url(&self, tenant_id: &str) -> String {

@@ -155,6 +155,28 @@ pub fn with_resources(register: fn(&mut laravel::container::Registrar)) -> Appli
     )
 }
 
+/// A real database queue: the `jobs` table lives in the central database, and the queue is pinned
+/// to it, as the boot check demands. Pass `pinned = false` to leave the queue unpinned.
+pub fn with_database_queue(pinned: bool) -> ApplicationBuilder {
+    let builder = with_notes()
+        .with_env("QUEUE_CONNECTION", "database")
+        .with_providers(|providers| {
+            providers.add(
+                spatie_package_tools::Package::new("tenancy-queue-tests")
+                    .migrations(laravel::db::migrations!("tests/queue_central_migrations")),
+            );
+        });
+    if pinned {
+        builder
+            .with_env("DB_QUEUE_CONNECTION", CENTRAL_CONNECTION)
+            .with_config(|config, _| {
+                config.queue.batches.connection = Some(CENTRAL_CONNECTION.to_owned());
+            })
+    } else {
+        builder
+    }
+}
+
 /// Tenants whose migration always fails.
 pub fn with_failing_migration() -> ApplicationBuilder {
     finish(builder(laravel::db::migrations!(

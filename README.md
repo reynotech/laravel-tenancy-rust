@@ -52,6 +52,23 @@ Two things the application must provide:
    fails at boot with a clear message if it is missing.
 2. The package migrations: run `laravel migrate` once. They are registered by the provider.
 
+3. Database-backed drivers pinned to a central connection. Inside a tenant scope the default
+   connection is the tenant's, so a `database` session driver, queue (and its batches) or cache
+   store with no connection of its own would write into the tenant's database. The provider
+   **refuses to boot** until you pin them, and tells you what to set:
+
+   ```dotenv
+   SESSION_CONNECTION=central
+   DB_QUEUE_CONNECTION=central
+   DB_CACHE_CONNECTION=central
+   ```
+
+   plus `config.queue.batches.connection = Some("central".into())` when you queue. Turn the
+   check off with `check_driver_connections = false` only if those tables exist in every tenant
+   database on purpose.
+4. In production, tenants on their own domains need `middleware.trust_hosts([...])`: the
+   framework trusts only the `APP_URL` host and its subdomains and answers 400 otherwise.
+
 Then create tenants and route to them:
 
 ```rust
@@ -102,6 +119,10 @@ configured in the database, encrypted at rest and validated against path and net
 
 `tenant_asset` serves a tenant's files over HTTP from its own disk, with the same confinement and no hidden files.
 
+**SQLite hardening.** `ATTACH DATABASE` is refused on tenant connections
+(`disallow_sqlite_attach`), so a statement built from user input cannot open another tenant's file.
+Queries that bypass the framework (native sqlx) are not covered.
+
 **Queues, sessions, impersonation.** `Tenancy::resume` and the `tenant_scoped` job middleware
 rebuild the scope in a worker. `scope_sessions` refuses a session that belongs to another tenant.
 `Impersonation` makes one-time, short-lived, hashed login tokens bound to a tenant; the login itself
@@ -145,7 +166,7 @@ fails stops the step and the creation rolls back.
 |---|---|
 | `tenants:list` | Ids, domains and `(pending)` |
 | `tenants:create [id] --domain d` | Create a tenant (the id falls back to the id generator) |
-| `tenants:migrate [--tenants a,b] [--seed]` | Run the tenant migrations |
+| `tenants:migrate [--tenants a,b] [--seed] [--pretend]` | Run the tenant migrations (`--pretend` only lists what would run) |
 | `tenants:migrate-fresh --force [--tenants a,b] [--seed]` | Rebuild tenant databases (destroys their data) |
 | `tenants:seed [--tenants a,b] [--seeder name]` | Run a seeder per tenant |
 | `tenants:down id [--retry s]` / `tenants:up id` | Maintenance mode |
@@ -173,9 +194,11 @@ These come from what Laravel for Rust 0.1 offers. The backlog has the details, a
   global ones, so rows cannot be filtered by tenant automatically. PostgreSQL row-level security
   is blocked too (no hook per connection checkout).
 - **Queued jobs opt in** with `fn middleware(&self) -> impl IntoMiddleware { tenant_scoped }`; the
-  framework has no global job middleware. The tenant id itself does travel with the job.
+  framework has no global job middleware. The tenant id itself does travel with the job. Do not
+  put a *model* in a job's fields: the worker reads it before any middleware runs, on the central
+  connection, so the job fails (or reads the wrong row). Carry the key and load it in `handle`.
 - **`storage::disk()` is not tenant-aware** (`Disk` has no extension point): use `TenantDisk`.
-- **`DisallowSqliteAttach`** needs a connection hook the framework does not expose.
+- **Row-level security** is not built yet (see the backlog for how it could be).
 - **`tenants:run` and cache locks** need framework APIs that are private today.
 
 ## Developing

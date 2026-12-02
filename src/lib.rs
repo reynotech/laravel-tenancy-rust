@@ -18,6 +18,7 @@
 //! ```
 
 mod assets;
+mod boot_check;
 mod cache;
 mod commands;
 mod config;
@@ -34,6 +35,7 @@ mod redirect;
 mod resolvers;
 mod resolvers_cache;
 mod resource_syncing;
+mod sqlite_guard;
 mod storage_disks;
 mod tenancy;
 mod tenants;

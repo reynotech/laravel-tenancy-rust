@@ -4,13 +4,13 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (98 entries):** ✅ 52 · 🟡 20 · ⬜ 18 · ⛔ 8
+**Summary (100 entries):** ✅ 55 · 🟡 20 · ⬜ 17 · ⛔ 8
 
-Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 243 tests (resource syncing, boot checks, SQLite `ATTACH`, a real queue worker, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
-- 🟡 **QueueTenancyBootstrapper** (Bootstrappers): `Tenancy::resume` + `tenant_scoped` job middleware; the context travels with the dispatch (the framework does that). Tested with sync dispatch and with `resume`; **not** with a real worker, because tests force the sync driver. Each job has to declare the middleware: the framework has no global job middleware (`fn middleware` is per job).
+- 🟡 **QueueTenancyBootstrapper** (Bootstrappers): `Tenancy::resume` + `tenant_scoped` job middleware; the context travels with the dispatch (the framework does that). Tested with sync dispatch, with `resume`, and with a **real worker** (`QUEUE_CONNECTION=database`, `queue:work --stop-when-empty`: the job runs in the tenant that dispatched it). Each job has to declare the middleware: the framework has no global job middleware (`fn middleware` is per job). A job that carries a *model* field is restored by the worker on the central connection before any middleware runs, so it fails (or, if the central database has a table of that name, reads the wrong row): carry the key and load the row in `handle` (tested; see UPSTREAM.md).
 
 ## Core
 
@@ -18,7 +18,7 @@ Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollba
 |---|---|---|---|
 | ✅ | Tenancy::initialize() / end() |  | `Tenancy::run(&tenant, fut)`: a scope per future that restores the previous tenant. No global state, on purpose. Tests: isolation, nesting. |
 | ✅ | tenancy()->central(fn) |  | `Tenancy::central(fut)`. Test: escape hatch inside a tenant. |
-| 🟡 | tenant() / tenant('id') / tenancy()->initialized | P3 | `Tenancy::tenant_id()`, `tenant()`, `initialized()`. Shortcuts such as `tenant('key')` are missing. |
+| ✅ | tenant() / tenant('id') / tenancy()->initialized |  | `Tenancy::tenant_id()`, `tenant()`, `initialized()`, and `Tenancy::get::<T>(key)` for `tenant('key')` (tenant data; tested). |
 | ✅ | TenancyServiceProvider |  | `service_provider()` built with spatie-laravel-package-tools (config, migrations, commands, install, boot check). |
 | ✅ | tenancy()->runForMultiple() |  | `Tenants::run_for_each / run_for_ids / run_for_all`: one scope per tenant, sequential, stops at the first error; an unknown id is a typed error raised before anything runs; `run_for_all` skips pending tenants. |
 | ⛔ | Contracts: TenancyBootstrapper / Feature |  | Replaced by design. PHP needs bootstrap()/revert() because tenancy is global state. Here `Tenancy::run` puts the tenant id in the context, so concerns are either wrappers that read `Tenancy::tenant_id()` on every call (cache, filesystem) or listeners for `TenancyInitialized`/`TenancyEnded`. No trait is needed. |
@@ -30,7 +30,7 @@ Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollba
 | | PHP | Prio | Notes |
 |---|---|---|---|
 | ✅ | DatabaseTenancyBootstrapper |  | `db::using_connection` + runtime `add_connection`. Tested on SQLite, MySQL and PostgreSQL. |
-| 🟡 | QueueTenancyBootstrapper | P1 | `Tenancy::resume` + `tenant_scoped` job middleware; the context travels with the dispatch (the framework does that). Tested with sync dispatch and with `resume`; **not** with a real worker, because tests force the sync driver. Each job has to declare the middleware: the framework has no global job middleware (`fn middleware` is per job). |
+| 🟡 | QueueTenancyBootstrapper | P1 | `Tenancy::resume` + `tenant_scoped` job middleware; the context travels with the dispatch (the framework does that). Tested with sync dispatch, with `resume`, and with a **real worker** (`QUEUE_CONNECTION=database`, `queue:work --stop-when-empty`: the job runs in the tenant that dispatched it). Each job has to declare the middleware: the framework has no global job middleware (`fn middleware` is per job). A job that carries a *model* field is restored by the worker on the central connection before any middleware runs, so it fails (or, if the central database has a table of that name, reads the wrong row): carry the key and load the row in `handle` (tested; see UPSTREAM.md). |
 | ⬜ | PersistentQueueTenancyBootstrapper | P3 | Keep the tenant across jobs of the same worker. |
 | ✅ | CacheTenancyBootstrapper (key namespacing + per-tenant flush) |  | `TenantCacheStore`: a custom `tenant` cache driver that wraps any configured store (`TenantCacheSettings::new("redis")`) and namespaces keys as `t:<tenant>:<generation>:<key>` / `c:<key>` from the context. Works in spawned tasks and queued jobs. Integers stay raw so `increment` works. Each tenant has a generation counter: flushing inside a tenant adds one to it, which drops everything that tenant cached at once without scanning the store (the PHP package uses cache tags for this); orphaned values expire with their TTL. Flushing in the central context wipes the whole underlying store. Cost: one extra read per operation inside a tenant. 12 tests, 3 backends. |
 | ⬜ | CacheTagsBootstrapper / DatabaseCacheBootstrapper | P3 | Tags are not in the framework's `Store` trait. A `database` cache store that uses the default connection is already per tenant (the task-local connection override applies); that is not covered by a test yet. |
@@ -43,7 +43,7 @@ Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollba
 | ⬜ | MailConfigBootstrapper | P3 | Per-tenant SMTP config. |
 | 🟡 | RootUrlBootstrapper / UrlGeneratorBootstrapper | P3 | `Tenants::url(id, path)` builds a URL on the tenant's first domain for jobs, mail and commands (scheme and port from `tenant_url_scheme` / `tenant_url_port`; local paths only). Inside a request `laravel::url::*` already uses the request host. Not automatic: `laravel::url::to` in a queued job still uses `APP_URL`. |
 | ⬜ | TenantConfigBootstrapper (+ Features/TenantConfig) | P3 | Rust config is typed and immutable after boot; needs a redesign (per-tenant values in the context). |
-| ⬜ | PostgresRLSBootstrapper (+ RLS/*) | P3 | Alternative to multi-database; after single-database. |
+| ⬜ | PostgresRLSBootstrapper (+ RLS/*) | P3 | Newly viable, not started. Not blocked by a connection hook after all: `ConnectionConfig::initialize(sql)` runs on every new physical connection, and this package already registers one connection per tenant, so each could start with `SET app.tenant_id = '<id>'` while the tables in one shared database carry `FORCE ROW LEVEL SECURITY` policies. That gives single-database tenancy without global model scopes. Needs a design for the policy migrations, a non-owner role, and PgBouncer transaction mode (the setting is per session). |
 | ⛔ | Integrations/* |  | Specific to PHP packages (Fortify, Sanctum...). |
 
 ## Database
@@ -63,7 +63,7 @@ Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollba
 | ✅ | Concerns: EnsuresDomainIsNotOccupied |  | The `Domain` `creating`/`updating` hooks raise the typed `Error::DomainOccupied` (409), also for a rename onto another tenant's domain, and `create` rolls back. Tested. |
 | ✅ | Domain uniqueness |  | Unique index + normalization: `ACME.test` and `acme.test` are the same domain. Tested on the 3 backends. |
 | ✅ | Concerns: HasPending / pending tenants (+ Create/ClearPendingTenants commands) |  | `NewTenant::pending`, `Tenants::create_pending/pull_pending/pending_count/clear_pending`, commands `tenants:pending:create` and `tenants:pending:clear`. Pulling is one conditional `UPDATE`, so concurrent callers never share a tenant (6 callers, 3 tenants, tested); a pull that cannot attach its domains returns the tenant to the pool. Pending tenants are not served by identification (`TenantIsPending`, 404). |
-| 🟡 | Concerns: MaintenanceMode (+ Up/Down, CheckTenantForMaintenanceMode) | P3 | `Tenants::down/up`, commands `tenants:down --retry` / `tenants:up`, and `check_tenant_for_maintenance_mode` (503). Missing: the `Retry-After` header (the stored value is not sent yet) and the secret bypass. |
+| 🟡 | Concerns: MaintenanceMode (+ Up/Down, CheckTenantForMaintenanceMode) | P3 | `Tenants::down/up`, commands `tenants:down --retry` / `tenants:up`, and `check_tenant_for_maintenance_mode` (503, plain-text body, with a `Retry-After` header when `down` got seconds; tested). Missing: the secret bypass. |
 
 ## Resolvers
 
@@ -102,7 +102,7 @@ Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollba
 
 | | PHP | Prio | Notes |
 |---|---|---|---|
-| 🟡 | tenants:migrate | P3 | `--tenants a,b` and `--seed`. Missing: `--pretend`, `--step`, `--force`, `--path` and parallel chunks. |
+| 🟡 | tenants:migrate | P3 | `--tenants a,b`, `--seed` and `--pretend` (lists the migrations that would run on each tenant and changes nothing; tested). Missing: `--step`, `--force`, `--path` and parallel chunks. There is no `--step` because the framework's migrator has no batch-size option. |
 | ✅ | tenants:list |  | Id, domains and a `(pending)` marker. Tested. |
 | 🟡 | tenancy:install | P3 | Only prints the steps; PHP publishes config, routes and providers. |
 | ✅ | tenants:create (does not exist in PHP) |  | Extra in the port; the id is optional and falls back to the id generator. Also `tenants:pending:create`, `tenants:pending:clear`, `tenants:down`, `tenants:up`. Tested. |
@@ -123,7 +123,9 @@ Tests: 220 integration tests (resource syncing, isolation, nested scopes, rollba
 | ✅ | CrossDomainRedirect |  | `redirect_to_domain(&request, domain, path)` / `url_on_domain`: keeps scheme and port, and only targets a central domain or a registered tenant domain with a local path, so it is not an open redirect. Tested. |
 | ✅ | TenantAssetController |  | `tenant_asset` serves a tenant's files over HTTP from the disk it configured for `TenancyConfig::asset_purpose` (default `public`), streamed with their content type. Mount it behind an identification middleware: `route.get("/tenancy/assets/{*path}", tenant_asset)`. Paths are confined like every `TenantDisk` call, hidden files and directories are never served, and without a tenant it answers 404 rather than exposing the central disk (a mutation test proved that case). `TenantDisk::response` / `download` are available for your own handlers. 8 tests. |
 | ⬜ | ViteBundler | P3 | Per-tenant asset URLs for Vite builds; `laravel-vite-rust` exists. |
-| ⬜ | DisallowSqliteAttach | P2 | **Blocked by the framework.** PHP uses SQLite's authorizer (denies `SQLITE_ATTACH`). Here: sqlx has no authorizer API, the framework pool uses `after_connect` internally but does not expose it, and `ConnectionConfig::initialize(sql)` is not enough (no PRAGMA blocks `ATTACH`). Ask upstream for a connection hook. Current mitigation, tested: ids restricted to `[A-Za-z0-9_-]` (no path traversal) and `query!` requires literal SQL; dynamic SQL needs `AssertSqlSafe`. |
+| ✅ | DisallowSqliteAttach |  | PHP uses SQLite's authorizer. sqlx has none, but the framework's `db::manager().before_executing` sees the SQL of every query and can veto it: an `ATTACH` on a tenant connection is refused with `Error::SqliteAttachRefused` (403). A small lexer finds an `ATTACH` at the start of any statement, through comments, quotes and `;` tricks (unit-tested, no false positives on strings or names such as `attachments`). Central connection untouched; `disallow_sqlite_attach` / `TENANCY_DISALLOW_SQLITE_ATTACH` turns it off. Limit: native sqlx queries bypass the hook. Found in the notes of `laravel-rust-tenancy`. |
+| ✅ | Boot check for database-backed drivers |  | Inside `Tenancy::run` the default connection is the tenant's, so a `database` session driver, a `database` queue (and its batches) or a `database` cache store with no connection of its own would write to the tenant database. Seen for real: a job dispatched in a tenant went to `jobs` of `tenant_acme`. The provider refuses to boot until each is pinned (`SESSION_CONNECTION`, `DB_QUEUE_CONNECTION`, `queue.batches.connection`, `DB_CACHE_CONNECTION`), following failover stores; the message lists every problem. `check_driver_connections` / `TENANCY_CHECK_DRIVER_CONNECTIONS` turns it off. Feature flags and workflows (database stores) are not checked. |
+| 🟡 | TrustHosts in production | P3 | In production the framework trusts only the `APP_URL` host and its subdomains, so a tenant on its own domain gets a 400 unless the application calls `middleware.trust_hosts([...])`. Documented in the README; the package cannot do it because the list of domains lives in the database. |
 | ⛔ | TelescopeTags |  | Laravel Rust has no Telescope. |
 
 ## Resource syncing

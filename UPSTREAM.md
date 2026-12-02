@@ -34,21 +34,23 @@ impl GlobalScope for TenantScope {
 It also needs a creating hook that can set `tenant_id` (the existing `Hooks::creating` may already
 cover that part).
 
-## 2. A per-connection hook
+## 2. A per-connection hook (mostly worked around)
 
-**Missing:** a way to run code every time the pool opens or hands out a connection. The pool uses
-`after_connect` internally but does not expose it, and `ConnectionConfig::initialize(sql)` is a
-fixed string, not a function of the current tenant.
+**Missing:** a way to run code every time the pool hands out a connection, as a function of the
+current tenant. The pool uses `after_connect` internally but does not expose it, and
+`ConnectionConfig::initialize(sql)` is a fixed string.
 
-**Blocks:**
+Two things this was thought to block turned out to be possible with what 0.1.0 has:
 
-- `DisallowSqliteAttach`: PHP uses SQLite's authorizer to deny `ATTACH`. sqlx has no authorizer
-  API and no PRAGMA blocks `ATTACH`, so this needs access to the raw connection.
-- PostgreSQL row-level security (`PostgresRLSBootstrapper`): the tenant must be set on the session
-  (`SET app.tenant = ...`) each time a connection is checked out, not once per pool.
+- `DisallowSqliteAttach` is done: `db::manager().before_executing` sees every query's SQL and can
+  veto it, so an `ATTACH` on a tenant connection is refused. It does not cover queries that
+  bypass the framework (native sqlx). An authorizer-level hook would.
+- PostgreSQL row-level security is not blocked: this package registers one connection per tenant,
+  and `initialize(sql)` can run `SET app.tenant_id = '<id>'` on each of its physical connections.
+  It has not been built yet.
 
-**Today:** ids are restricted to `[A-Za-z0-9_-]` (no path traversal) and `query!` needs literal
-SQL. Schema-per-tenant already issues `SET search_path` per scope.
+**What would still help:** a hook that gives access to the raw connection (an authorizer for
+SQLite; a `set_config` per checkout for pooled setups such as PgBouncer in transaction mode).
 
 **Proposal:**
 
@@ -78,6 +80,19 @@ A job that forgets runs in the central context.
 ```rust
 .with_queue(|queue| queue.global_middleware(tenancy::tenant_scoped))
 ```
+
+### 3b. Restore a job's models inside its middleware
+
+**Missing:** the worker restores a job's model fields before it builds the job's middleware, so
+the rows are read on the default (central) connection, outside any middleware.
+
+**Blocks:** a tenant job that carries a model. It fails with a missing table, or, when the central
+database has a table of the same name, silently reads the wrong row. Tested in `tests/queue.rs`.
+
+**Today:** carry the key and load the row in `handle`.
+
+**Proposal:** run middleware around the restore too, or add `#[job(restore_models = false)]`.
+(Reported by the authors of `laravel-rust-tenancy`, whose notes are the source of this item.)
 
 ## 4. A public way to run a command by name
 

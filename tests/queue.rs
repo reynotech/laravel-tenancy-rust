@@ -1,6 +1,7 @@
 mod common;
 
 use laravel::db;
+use laravel::model::{create, model};
 use laravel::queue::{IntoMiddleware, Queueable, job};
 use laravel::testing::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -104,4 +105,104 @@ async fn spawned_tasks_inherit_the_tenant_scope(app: Application) {
     })
     .await
     .unwrap();
+}
+
+fn create_with_database_queue() -> Application {
+    common::with_database_queue(true).create()
+}
+
+/// A real worker: the job goes to the `jobs` table, `queue:work` takes it in a fresh context
+/// with the central connection, and only the `tenant_scoped` middleware puts it back in the
+/// tenant it was dispatched from.
+#[laravel::test(app = create_with_database_queue)]
+async fn a_worker_runs_the_job_in_the_tenant_that_dispatched_it(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let beta = Tenants::create("beta", &[]).await.unwrap();
+
+    Tenancy::run(&acme, async {
+        WriteNote.dispatch().await.unwrap();
+    })
+    .await
+    .unwrap();
+    // Queued, not run: the worker has not started.
+    assert_eq!(Tenancy::run(&acme, common::note_count()).await.unwrap(), 0);
+
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+
+    assert_eq!(Tenancy::run(&acme, common::note_count()).await.unwrap(), 1);
+    assert_eq!(Tenancy::run(&beta, common::note_count()).await.unwrap(), 0);
+}
+
+fn create_with_unpinned_database_queue() -> Application {
+    common::with_database_queue(false).create()
+}
+
+/// Without the pin, the job would be written into the tenant's database (it was: the first version
+/// of the worker test failed with `no such table: jobs (Connection: tenant_acme)`). The boot check
+/// stops the application before that can happen.
+#[laravel::test(app = create_with_unpinned_database_queue)]
+#[should_panic(expected = "set DB_QUEUE_CONNECTION to a central connection")]
+async fn an_unpinned_database_queue_stops_the_application_from_booting(_app: Application) {}
+
+#[model(table = "notes")]
+struct Note {
+    id: i64,
+    body: String,
+}
+
+/// A job that carries a model: the worker reads the row before any middleware runs, on the
+/// central connection. Carry the key (`note_id: i64`) and load the row in `handle` instead.
+#[derive(Queueable)]
+struct TouchNote {
+    note: Note,
+}
+
+#[job]
+impl TouchNote {
+    fn middleware(&self) -> impl IntoMiddleware {
+        tenant_scoped
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        db::query!("INSERT INTO notes (body) VALUES ('touched')")
+            .statement()
+            .await?;
+        Ok(())
+    }
+}
+
+#[laravel::test(app = create_with_database_queue)]
+async fn a_job_that_carries_a_model_is_restored_before_the_tenant_scope_exists(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+
+    let note = Tenancy::run(&acme, async {
+        create!(Note {
+            body: "original".to_owned()
+        })
+        .await
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    Tenancy::run(&acme, async {
+        TouchNote { note }.dispatch().await.unwrap();
+    })
+    .await
+    .unwrap();
+
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_error_output_contains("TouchNote failed");
+
+    // Framework limit (see UPSTREAM.md): the restore ran on the central connection, found no
+    // `notes` table there, and the job never reached `handle`.
+    assert_eq!(
+        Tenancy::run(&acme, common::note_count()).await.unwrap(),
+        1,
+        "only the original note: `handle` did not run"
+    );
 }

@@ -35,6 +35,17 @@ pub fn service_provider() -> impl ServiceProvider {
                     crate::CENTRAL_CONNECTION
                 )));
             }
+            crate::sqlite_guard::register();
+            let config = laravel::config::config();
+            if config.section::<TenancyConfig>().check_driver_connections
+                && let Some(error) = crate::boot_check::error(&crate::boot_check::problems(
+                    &config.session,
+                    &config.queue,
+                    &config.cache,
+                ))
+            {
+                return Err(error);
+            }
             Ok(())
         })
 }
