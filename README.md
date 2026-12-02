@@ -153,6 +153,28 @@ builder, so it never raises model events and cannot loop; your own bulk writes a
 because the framework raises no events for them. Set the global id yourself when you create a
 row (`tenancy::generate_global_id()`).
 
+**Single database with row-level security (PostgreSQL).** Instead of a database per tenant, all
+tenants share one database and PostgreSQL filters the rows, so no model needs a scope:
+
+```rust
+tenancy.rls = Some(RlsConfig {
+    url: "postgres://{user}:{password}@127.0.0.1/app".into(),   // the shared database
+    role: "tenancy_rls".into(),                                   // an unprivileged role, made for you
+    password: "...".into(),
+    ..RlsConfig::default()
+});
+```
+
+Give each tenant table a `tenant_id` column (or a foreign key that leads to one: `comments.task_id
+-> tasks.project_id -> projects.tenant_id`), run `migrate`, then `tenants:rls`. It creates the role
+(no superuser, no `BYPASSRLS`, no right to create anything) and a policy per table. From then on a
+tenant scope logs in as that role with the tenant id set on the session, so queries only reach that
+tenant's rows, writes for another tenant are refused, and a connection that never named a tenant
+fails instead of returning rows. The role gets no access to `tenants`, `domains` or any table
+without a path to a tenant. Run `tenants:rls` again when you add a table. It does not work behind
+PgBouncer in transaction mode (the tenant is a session setting), and each tenant in use holds a
+small pool (`rls.pool_size`).
+
 **Events.** `CreatingTenant`, `TenantCreated`, `CreatingDatabase`, `DatabaseCreated`,
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,
 `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`,
@@ -172,6 +194,7 @@ fails stops the step and the creation rolls back.
 | `tenants:down id [--retry s]` / `tenants:up id` | Maintenance mode |
 | `tenants:pending:create [n]` / `tenants:pending:clear [--older-than-days n]` | The pending pool |
 | `tenants:storage:verify [--tenants a,b]` | Check tenant disks, exit 1 if one fails |
+| `tenants:rls [--pretend]` | Create the row-level security role and policies (single-database mode) |
 | `tenants:impersonation:purge` | Delete expired impersonation tokens |
 | `tenancy:install` | Print the setup steps |
 
@@ -190,15 +213,13 @@ will meet first: `central_domains`, `tenant_url_template` (`{database}`, and `{u
 These come from what Laravel for Rust 0.1 offers. The backlog has the details, and
 [UPSTREAM.md](UPSTREAM.md) lists what the framework would need to add to lift them:
 
-- **No single-database mode** (`BelongsToTenant`): models only have explicit local scopes, no
-  global ones, so rows cannot be filtered by tenant automatically. PostgreSQL row-level security
-  is blocked too (no hook per connection checkout).
+- **Single-database mode is PostgreSQL only** (row-level security). There is no `BelongsToTenant`
+  for MySQL or SQLite: models only have explicit local scopes, no global ones.
 - **Queued jobs opt in** with `fn middleware(&self) -> impl IntoMiddleware { tenant_scoped }`; the
   framework has no global job middleware. The tenant id itself does travel with the job. Do not
   put a *model* in a job's fields: the worker reads it before any middleware runs, on the central
   connection, so the job fails (or reads the wrong row). Carry the key and load it in `handle`.
 - **`storage::disk()` is not tenant-aware** (`Disk` has no extension point): use `TenantDisk`.
-- **Row-level security** is not built yet (see the backlog for how it could be).
 - **`tenants:run` and cache locks** need framework APIs that are private today.
 
 ## Developing

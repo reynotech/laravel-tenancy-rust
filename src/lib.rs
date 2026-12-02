@@ -35,6 +35,7 @@ mod redirect;
 mod resolvers;
 mod resolvers_cache;
 mod resource_syncing;
+mod rls;
 mod sqlite_guard;
 mod storage_disks;
 mod tenancy;
@@ -44,10 +45,12 @@ pub use assets::tenant_asset;
 pub use cache::{TenantCacheSettings, TenantCacheStore};
 pub use commands::{
     TenantsCreate, TenantsDown, TenantsImpersonationPurge, TenantsList, TenantsMigrate,
-    TenantsMigrateFresh, TenantsOption, TenantsPendingClear, TenantsPendingCreate, TenantsSeed,
-    TenantsUp,
+    TenantsMigrateFresh, TenantsOption, TenantsPendingClear, TenantsPendingCreate, TenantsRls,
+    TenantsSeed, TenantsUp,
 };
-pub use config::{CENTRAL_CONNECTION, IdGenerator, OnIdentificationFailure, TenancyConfig};
+pub use config::{
+    CENTRAL_CONNECTION, IdGenerator, OnIdentificationFailure, RlsConfig, TenancyConfig,
+};
 pub use error::Error;
 pub use events::{
     CreatingDatabase, CreatingTenant, DatabaseCreated, DatabaseDeleted, DatabaseMigrated,
@@ -73,6 +76,8 @@ pub use resolvers::{
     by_tenant_id as resolve_tenant_id, forget_cached as forget_cached_resolutions, normalize_domain,
 };
 pub use resource_syncing::{ResourceSync, generate_global_id};
+pub(crate) use rls::check as rls_check;
+pub use rls::{Rls, RlsReport, RlsTable};
 pub use storage_disks::{
     DiskCheck, DiskSettings, Secret, StorageCache, StorageDisk, TenantStorage,
 };

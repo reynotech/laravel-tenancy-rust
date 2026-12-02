@@ -59,6 +59,135 @@ impl IdGenerator {
 pub type OnIdentificationFailure =
     fn(&laravel::http::Request, laravel::Error) -> laravel::Result<laravel::http::Response>;
 
+/// Single-database tenancy with PostgreSQL row-level security (`PostgresRLSBootstrapper` in PHP).
+///
+/// Every tenant shares one database and one schema. Each tenant connection logs in as `role`, a
+/// role with no privileges beyond the tenant tables, and starts by setting `setting` to the tenant
+/// id; a policy on each tenant table only lets through the rows of that tenant. `tenants:rls`
+/// creates the role and the policies. See `Rls`.
+#[derive(Clone)]
+pub struct RlsConfig {
+    /// URL of the shared database, with `{user}` and `{password}` where the role goes, such as
+    /// `postgres://{user}:{password}@127.0.0.1/app`.
+    pub url: String,
+    /// The role tenant connections log in as. It must not own the tables or be a superuser.
+    pub role: String,
+    /// Its password.
+    pub password: String,
+    /// The session setting that carries the tenant id. It needs a namespace: `tenancy.tenant_id`.
+    pub setting: String,
+    /// The column that names the tenant in the tables that have one.
+    pub tenant_column: String,
+    /// The schema that holds the tenant tables.
+    pub schema: String,
+    /// Connections each tenant's pool may open. There is one pool per tenant in use.
+    pub pool_size: u32,
+    /// Tables that the role never gets, besides the package's own and `migrations`.
+    pub exclude: Vec<String>,
+}
+
+impl Default for RlsConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            role: "tenancy_rls".into(),
+            password: String::new(),
+            setting: "tenancy.tenant_id".into(),
+            tenant_column: "tenant_id".into(),
+            schema: "public".into(),
+            pool_size: 5,
+            exclude: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RlsConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RlsConfig")
+            .field("role", &self.role)
+            .field("password", &"<redacted>")
+            .field("setting", &self.setting)
+            .field("tenant_column", &self.tenant_column)
+            .field("schema", &self.schema)
+            .field("pool_size", &self.pool_size)
+            .field("exclude", &self.exclude)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RlsConfig {
+    /// Reads `TENANCY_RLS_URL`, `TENANCY_RLS_ROLE` and `TENANCY_RLS_PASSWORD`. RLS is on only
+    /// when the role is set.
+    fn from_env(env: &Env) -> Option<Self> {
+        let role: String = env.get("TENANCY_RLS_ROLE")?;
+        let defaults = Self::default();
+        Some(Self {
+            url: env.get("TENANCY_RLS_URL").unwrap_or(defaults.url),
+            role,
+            password: env.get("TENANCY_RLS_PASSWORD").unwrap_or(defaults.password),
+            setting: env.get("TENANCY_RLS_SETTING").unwrap_or(defaults.setting),
+            ..defaults
+        })
+    }
+
+    /// The URL of the shared database, logging in as the role.
+    pub fn connection_url(&self) -> String {
+        self.url
+            .replace("{user}", &self.role)
+            .replace("{password}", &self.password)
+    }
+
+    /// What is wrong with this configuration, if anything.
+    pub fn problem(&self) -> Option<String> {
+        let plain = |name: &str| {
+            !name.is_empty()
+                && name.len() <= 63
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        if !self.url.starts_with("postgres") {
+            return Some("`rls.url` must be a PostgreSQL URL".to_owned());
+        }
+        if !self.url.contains("{user}") || !self.url.contains("{password}") {
+            return Some("`rls.url` needs `{user}` and `{password}`".to_owned());
+        }
+        if self.password.is_empty() {
+            return Some("`rls.password` is empty".to_owned());
+        }
+        for (what, value) in [
+            ("role", &self.role),
+            ("tenant_column", &self.tenant_column),
+            ("schema", &self.schema),
+        ] {
+            if !plain(value) {
+                return Some(format!(
+                    "`rls.{what}` must be letters, digits and `_`, not `{value}`"
+                ));
+            }
+        }
+        let valid_setting = self
+            .setting
+            .split_once('.')
+            .is_some_and(|(namespace, name)| plain(namespace) && plain(name));
+        if !valid_setting {
+            return Some(format!(
+                "`rls.setting` must look like `tenancy.tenant_id`, not `{}`",
+                self.setting
+            ));
+        }
+        if self.pool_size == 0 {
+            return Some("`rls.pool_size` must be at least 1".to_owned());
+        }
+        if let Some(table) = self.exclude.iter().find(|table| !plain(table)) {
+            return Some(format!(
+                "`rls.exclude` has `{table}`, which is not a plain table name"
+            ));
+        }
+        None
+    }
+}
+
 /// Package configuration. Defaults come from the environment; the application overrides any
 /// field in `Application::configure().with_config(...)`.
 #[derive(Clone, Debug)]
@@ -121,6 +250,9 @@ pub struct TenancyConfig {
     /// statement that reaches the connection from user input could otherwise open another
     /// tenant's file. On by default.
     pub disallow_sqlite_attach: bool,
+    /// Single-database tenancy with PostgreSQL row-level security. `None` is the default, a
+    /// database per tenant.
+    pub rls: Option<RlsConfig>,
     /// Scheme of the URLs `Tenants::url` builds.
     pub tenant_url_scheme: String,
     /// Port of the URLs `Tenants::url` builds. `None` leaves it out.
@@ -159,6 +291,7 @@ impl Default for TenancyConfig {
             force_drop_database: false,
             check_driver_connections: true,
             disallow_sqlite_attach: true,
+            rls: None,
             tenant_url_scheme: "https".into(),
             tenant_url_port: None,
             database_users: false,
@@ -205,6 +338,7 @@ impl TenancyConfig {
             force_drop_database: env.get("TENANCY_FORCE_DROP_DATABASE").unwrap_or(false),
             check_driver_connections: env.get("TENANCY_CHECK_DRIVER_CONNECTIONS").unwrap_or(true),
             disallow_sqlite_attach: env.get("TENANCY_DISALLOW_SQLITE_ATTACH").unwrap_or(true),
+            rls: RlsConfig::from_env(env),
             tenant_url_scheme: env
                 .get("TENANCY_URL_SCHEME")
                 .unwrap_or(defaults.tenant_url_scheme),
@@ -302,6 +436,10 @@ impl TenancyConfig {
 
     pub fn is_postgres(&self) -> bool {
         self.tenant_url_template.starts_with("postgres")
+            || self
+                .rls
+                .as_ref()
+                .is_some_and(|rls| rls.url.starts_with("postgres"))
     }
 
     /// The `SET search_path` a tenant's connection runs when it opens, in schema mode.

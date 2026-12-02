@@ -24,6 +24,7 @@ pub fn service_provider() -> impl ServiceProvider {
         .command::<commands::TenantsPendingCreate>()
         .command::<commands::TenantsPendingClear>()
         .command::<commands::TenantsDown>()
+        .command::<commands::TenantsRls>()
         .command::<commands::TenantsImpersonationPurge>()
         .command::<commands::TenantsUp>()
         .install_command::<Install>()
@@ -35,6 +36,7 @@ pub fn service_provider() -> impl ServiceProvider {
                     crate::CENTRAL_CONNECTION
                 )));
             }
+            crate::rls_check()?;
             crate::sqlite_guard::register();
             let config = laravel::config::config();
             if config.section::<TenancyConfig>().check_driver_connections

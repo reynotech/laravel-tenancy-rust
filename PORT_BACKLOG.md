@@ -4,9 +4,9 @@ Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tena
 
 **Legend:** ✅ done and tested · 🟡 partial, or written but untested · ⬜ pending · ⛔ not ported (reason given)
 
-**Summary (100 entries):** ✅ 55 · 🟡 20 · ⬜ 17 · ⛔ 8
+**Summary (101 entries):** ✅ 58 · 🟡 20 · ⬜ 15 · ⛔ 8
 
-Tests: 243 tests (resource syncing, boot checks, SQLite `ATTACH`, a real queue worker, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
+Tests: 267 tests (RLS on PostgreSQL, resource syncing, boot checks, SQLite `ATTACH`, a real queue worker, isolation, nested scopes, rollback, delete with open sessions, unsafe ids, domains, identification, resolver cache, tenant data, generated ids, own database names, pending pool, maintenance, seeding, sessions, impersonation, redirects, lifecycle events, schema-per-tenant, per-tenant database roles, disk health, tenant URLs, force drop, tenant assets, cache, filesystem, per-tenant disks, S3, HTTP, queue, commands), run on SQLite, MySQL 8.4 and PostgreSQL 17.
 
 ## Next up (P1)
 
@@ -43,7 +43,7 @@ Tests: 243 tests (resource syncing, boot checks, SQLite `ATTACH`, a real queue w
 | ⬜ | MailConfigBootstrapper | P3 | Per-tenant SMTP config. |
 | 🟡 | RootUrlBootstrapper / UrlGeneratorBootstrapper | P3 | `Tenants::url(id, path)` builds a URL on the tenant's first domain for jobs, mail and commands (scheme and port from `tenant_url_scheme` / `tenant_url_port`; local paths only). Inside a request `laravel::url::*` already uses the request host. Not automatic: `laravel::url::to` in a queued job still uses `APP_URL`. |
 | ⬜ | TenantConfigBootstrapper (+ Features/TenantConfig) | P3 | Rust config is typed and immutable after boot; needs a redesign (per-tenant values in the context). |
-| ⬜ | PostgresRLSBootstrapper (+ RLS/*) | P3 | Newly viable, not started. Not blocked by a connection hook after all: `ConnectionConfig::initialize(sql)` runs on every new physical connection, and this package already registers one connection per tenant, so each could start with `SET app.tenant_id = '<id>'` while the tables in one shared database carry `FORCE ROW LEVEL SECURITY` policies. That gives single-database tenancy without global model scopes. Needs a design for the policy migrations, a non-owner role, and PgBouncer transaction mode (the setting is per session). |
+| ✅ | PostgresRLSBootstrapper (+ RLS/*) |  | Single-database tenancy on PostgreSQL: `TenancyConfig::rls = Some(RlsConfig{..})`. Each tenant connection logs in as an unprivileged role (no superuser, no BYPASSRLS, no CREATE) and opens with `set_config('tenancy.tenant_id', <id>, false)` through `ConnectionConfig::initialize`; policies on the tenant tables let through only that tenant's rows, and `current_setting` without a default makes a connection that never named a tenant fail instead of returning rows. No global model scopes needed: the database filters. `Tenants::create` makes no database and runs no migrations; `Tenants::delete` removes the tenant's rows children first (as the table owner, with the tenant spelled out). Tested against PostgreSQL 17 (16 tests: isolation, foreign-key tables, forged tenant ids, cross-tenant update/delete, no access to central tables, concurrent tenants on a shared pool, tables added later, boot validation) and mutated (19 of 20 caught; the 20th is equivalent). Limits: PostgreSQL only; one small pool per tenant in use (`rls.pool_size`), none is ever evicted; the setting is per session, so PgBouncer in transaction mode breaks it (per-transaction `set_config` is not built); `tenants:rls` must be re-run when a table is added. |
 | ⛔ | Integrations/* |  | Specific to PHP packages (Fortify, Sanctum...). |
 
 ## Database
@@ -113,7 +113,8 @@ Tests: 243 tests (resource syncing, boot checks, SQLite `ATTACH`, a real queue w
 | ⬜ | tenants:rollback (+ DatabaseRolledBack event) | P3 | Waiting for framework support: Laravel Rust migrations are forward-only today, but this is expected soon. When it lands: a command that iterates tenants and reuses the `Migrator` rollback. |
 | ⛔ | tenants:dump / tinker / MigrateFreshOverride |  | No direct equivalent, or not applicable. |
 | ⬜ | tenants:link (storage symlinks) | P3 |  |
-| ⬜ | PurgeImpersonationTokens / CreateUserWithRLSPolicies | P3 | Depend on impersonation and RLS. |
+| ✅ | PurgeImpersonationTokens |  | `tenants:impersonation:purge`. |
+| ✅ | tenants:rls (CreateUserWithRLSPolicies) |  | Creates or updates the role and the policies in one transaction, idempotent, `--pretend` lists the plan. Tables with the tenant column get a `DEFAULT current_setting(..)`; the others follow the shortest foreign-key path (single-column keys, cycles left out). The package's own tables and `migrations` are never exposed; `rls.exclude` adds more. Not ported: the `no-rls`/`rls` column comments of PHP's `TableRLSManager`, and composite foreign keys. |
 
 ## Features
 

@@ -14,7 +14,9 @@ query of a model.
 **Blocks:** single-database tenancy (`BelongsToTenant`, the PHP `TenantScope`). Without it a row
 cannot be filtered by tenant automatically, so every query would have to remember the filter.
 
-**Today:** only database-per-tenant and schema-per-tenant are offered.
+**Today:** database-per-tenant, schema-per-tenant, and single-database on PostgreSQL through
+row-level security (`tenants:rls`), which needs no scope. MySQL and SQLite have no single-database
+mode.
 
 **Proposal:**
 
@@ -45,12 +47,13 @@ Two things this was thought to block turned out to be possible with what 0.1.0 h
 - `DisallowSqliteAttach` is done: `db::manager().before_executing` sees every query's SQL and can
   veto it, so an `ATTACH` on a tenant connection is refused. It does not cover queries that
   bypass the framework (native sqlx). An authorizer-level hook would.
-- PostgreSQL row-level security is not blocked: this package registers one connection per tenant,
-  and `initialize(sql)` can run `SET app.tenant_id = '<id>'` on each of its physical connections.
-  It has not been built yet.
+- PostgreSQL row-level security is built: this package registers one connection per tenant, and
+  `initialize(sql)` runs `set_config('tenancy.tenant_id', '<id>', false)` on each physical
+  connection of that pool (see `tenants:rls`).
 
 **What would still help:** a hook that gives access to the raw connection (an authorizer for
-SQLite; a `set_config` per checkout for pooled setups such as PgBouncer in transaction mode).
+SQLite; a `set_config` per checkout, so one pool could serve every tenant and PgBouncer in
+transaction mode would work).
 
 **Proposal:**
 

@@ -144,24 +144,35 @@ impl Tenancy {
         let name = config.connection_name(tenant_id);
         let manager = db::manager();
         if !manager.connection_names().contains(&name) {
-            let (database, credentials) = Self::connection_info(config, tenant_id).await?;
-            let url = match (config.database_users, credentials) {
-                (true, Some(role)) => {
-                    config.url_for_database_as(&database, &role.username, &role.password)
+            let connection = if let Some(rls) = &config.rls {
+                // One shared database: the tenant is a session setting on a small pool, and the
+                // role's policies do the rest.
+                ConnectionConfig::new(rls.connection_url())
+                    .max_connections(rls.pool_size)
+                    .initialize(AssertSqlSafe(crate::rls::Rls::initialize_sql(
+                        rls, tenant_id,
+                    )))
+            } else {
+                let (database, credentials) = Self::connection_info(config, tenant_id).await?;
+                let url = match (config.database_users, credentials) {
+                    (true, Some(role)) => {
+                        config.url_for_database_as(&database, &role.username, &role.password)
+                    }
+                    (true, None) => {
+                        return Err(
+                            crate::Error::MissingDatabaseCredentials(tenant_id.to_owned()).into(),
+                        );
+                    }
+                    (false, _) => config.url_for_database(&database),
+                };
+                let mut connection = ConnectionConfig::new(url);
+                if config.schema_per_tenant {
+                    // Every connection of the pool starts inside the tenant's schema.
+                    connection =
+                        connection.initialize(AssertSqlSafe(config.search_path_sql(&database)));
                 }
-                (true, None) => {
-                    return Err(
-                        crate::Error::MissingDatabaseCredentials(tenant_id.to_owned()).into(),
-                    );
-                }
-                (false, _) => config.url_for_database(&database),
+                connection
             };
-            let mut connection = ConnectionConfig::new(url);
-            if config.schema_per_tenant {
-                // Every connection of the pool starts inside the tenant's schema.
-                connection =
-                    connection.initialize(AssertSqlSafe(config.search_path_sql(&database)));
-            }
             manager.add_connection(&name, connection);
         }
         Ok(name)

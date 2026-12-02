@@ -104,6 +104,10 @@ pub struct TenantsMigrate {
 impl Command for TenantsMigrate {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
+        if config.rls.is_some() {
+            console.info("Tenants share one database (RLS): run `migrate` once instead.");
+            return Ok(0);
+        }
         for tenant in self.tenants.selected().await? {
             console.line(format!("Tenant: {}", tenant.id));
             if self.pretend {
@@ -148,6 +152,14 @@ pub struct TenantsMigrateFresh {
 
 impl Command for TenantsMigrateFresh {
     async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        if laravel::config::config()
+            .section::<TenancyConfig>()
+            .rls
+            .is_some()
+        {
+            console.error("Tenants share one database (RLS): there is no database to rebuild.");
+            return Ok(1);
+        }
         if !self.force {
             console
                 .error("This deletes all data of the selected tenants. Run it again with --force.");
@@ -315,5 +327,47 @@ impl Command for TenantsStorageVerify {
             }
         }
         Ok(u8::from(failed > 0))
+    }
+}
+
+/// `tenants:rls`: create the RLS role and the policies (see `Rls::sync`).
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "tenants:rls",
+    about = "Create the row-level security role and policies for the tenant tables"
+)]
+pub struct TenantsRls {
+    /// Only show what would be covered; change nothing.
+    #[arg(long)]
+    pretend: bool,
+}
+
+impl Command for TenantsRls {
+    async fn handle(self, console: &mut Console) -> laravel::Result<u8> {
+        if laravel::config::config()
+            .section::<TenancyConfig>()
+            .rls
+            .is_none()
+        {
+            console.error("RLS is not configured (set `rls` in the tenancy configuration).");
+            return Ok(1);
+        }
+        let tables = if self.pretend {
+            crate::rls::Rls::plan().await?
+        } else {
+            let report = crate::rls::Rls::sync().await?;
+            console.info(format!("Role `{}` and policies are in place.", report.role));
+            report.tables
+        };
+        for table in tables {
+            match &table.via {
+                None => console.line(format!("  {} (has the tenant column)", table.name)),
+                Some((column, parent, _)) => console.line(format!(
+                    "  {} (through {column} -> {parent}, {} step(s))",
+                    table.name, table.depth
+                )),
+            }
+        }
+        Ok(0)
     }
 }

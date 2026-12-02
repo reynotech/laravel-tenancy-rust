@@ -227,6 +227,9 @@ impl Tenants {
         if config.schema_per_tenant && !config.is_postgres() {
             return Err(Error::SchemaModeNeedsPostgres.into());
         }
+        if config.rls.is_some() && new.data.contains_key(DATABASE_NAME_KEY) {
+            return Err(Error::NotInRlsMode("a database name of its own").into());
+        }
         for reserved in [MAINTENANCE_KEY, DATABASE_CREDENTIALS_KEY] {
             if new.data.contains_key(reserved) {
                 return Err(Error::ReservedDataKey(reserved.to_owned()).into());
@@ -589,6 +592,9 @@ impl Tenants {
     pub async fn recreate(id: &str) -> laravel::Result<usize> {
         assert_safe(id)?;
         let config = laravel::config::config().section::<TenancyConfig>().clone();
+        if config.rls.is_some() {
+            return Err(Error::NotInRlsMode("rebuilding a tenant's database").into());
+        }
         if Self::find(id).await?.is_none() {
             return Err(Error::NoSuchTenant(id.to_owned()).into());
         }
@@ -796,6 +802,10 @@ impl Tenants {
         let config = laravel::config::config().section::<TenancyConfig>().clone();
 
         laravel::event::dispatch(DeletingTenant(id.to_owned())).await?;
+        if config.rls.is_some() {
+            // The tenant's rows live in the shared tables: remove them while its pool still exists.
+            crate::rls::Rls::delete_rows(id).await?;
+        }
         Tenancy::forget_connection(&config, id);
         Self::delete_storage(&config, id).await?;
         crate::storage_disks::TenantStorage::delete_rows(id).await?;
@@ -842,6 +852,10 @@ impl Tenants {
     /// `CREATE DATABASE`. SQLite creates its file on first connect, so there is nothing to do.
     pub async fn create_database(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
         assert_safe(id)?;
+        if config.rls.is_some() {
+            // Tenants share the database, so there is none to create.
+            return Ok(());
+        }
         laravel::event::dispatch(CreatingDatabase(id.to_owned())).await?;
         if config.schema_per_tenant && !config.is_postgres() {
             return Err(Error::SchemaModeNeedsPostgres.into());
@@ -868,6 +882,9 @@ impl Tenants {
     /// `DROP DATABASE IF EXISTS`, or delete the SQLite file.
     pub async fn drop_database(config: &TenancyConfig, id: &str) -> laravel::Result<()> {
         assert_safe(id)?;
+        if config.rls.is_some() {
+            return Ok(());
+        }
         laravel::event::dispatch(DeletingDatabase(id.to_owned())).await?;
         let database = Tenancy::database_name(config, id).await?;
         if config.is_sqlite() {
@@ -910,6 +927,10 @@ impl Tenants {
         id: &str,
         starting: impl FnMut(&str),
     ) -> laravel::Result<usize> {
+        if config.rls.is_some() {
+            // One shared schema, migrated once with `migrate`.
+            return Ok(0);
+        }
         laravel::event::dispatch(MigratingDatabase(id.to_owned())).await?;
         let name = Tenancy::ensure_connection(config, id).await?;
         let migrator = Migrator {

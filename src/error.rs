@@ -44,6 +44,10 @@ pub enum Error {
     #[error("this session belongs to another tenant")]
     #[status(403)]
     SessionBelongsToAnotherTenant,
+    #[error("invalid RLS configuration: {0}")]
+    InvalidRlsConfig(String),
+    #[error("{0} is not available with row-level security: tenants share one database")]
+    NotInRlsMode(&'static str),
     #[error("`schema_per_tenant` needs a PostgreSQL `tenant_url_template`")]
     SchemaModeNeedsPostgres,
     #[error("`database_users` needs `{{user}}` and `{{password}}` in `tenant_url_template`")]

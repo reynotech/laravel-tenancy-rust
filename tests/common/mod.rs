@@ -177,6 +177,39 @@ pub fn with_database_queue(pinned: bool) -> ApplicationBuilder {
     }
 }
 
+/// Single-database tenancy with PostgreSQL row-level security: `projects`, `tasks` and `comments`
+/// are tenant tables (directly, one step and two steps from the tenant column), `plain_notes` is
+/// not. Without a PostgreSQL backend this is a plain application, and the tests skip themselves.
+pub fn with_rls() -> ApplicationBuilder {
+    // Tenant migrations exist (`notes`), so that skipping them in RLS mode is something to see.
+    let builder = with_notes().with_providers(|providers| {
+        providers.add(
+            spatie_package_tools::Package::new("tenancy-rls-tests")
+                .migrations(laravel::db::migrations!("tests/rls_central_migrations")),
+        );
+    });
+    if backend() != Backend::Postgres {
+        return builder;
+    }
+    builder.with_config(|config, _| {
+        let tenancy = config.section_mut::<TenancyConfig>();
+        let url =
+            central_url(&tenancy.database_prefix).replace("postgres:secret", "{user}:{password}");
+        tenancy.rls = Some(tenancy::RlsConfig {
+            url,
+            role: format!("rls_{}", tenancy.database_prefix),
+            password: "rls-secret".into(),
+            pool_size: 3,
+            ..tenancy::RlsConfig::default()
+        });
+    })
+}
+
+/// Whether the tests of RLS can run here.
+pub fn rls_available() -> bool {
+    backend() == Backend::Postgres
+}
+
 /// Tenants whose migration always fails.
 pub fn with_failing_migration() -> ApplicationBuilder {
     finish(builder(laravel::db::migrations!(
@@ -247,6 +280,27 @@ async fn drop_databases_of_previous_runs() {
             .collect();
         if pid != mine {
             run_on_server(format!("DROP DATABASE IF EXISTS {}", backend.quote(&name))).await;
+        }
+    }
+    if backend == Backend::Postgres {
+        let roles = server
+            .query(laravel::db::sqlx::AssertSqlSafe(
+                "SELECT rolname AS name FROM pg_roles WHERE rolname ~ '^rls_t[0-9]+_[0-9]+_'"
+                    .to_owned(),
+            ))
+            .select()
+            .await
+            .unwrap();
+        for row in roles {
+            let name: String = row.try_get("name").unwrap();
+            let pid: String = name
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if pid != mine {
+                run_on_server(format!("DROP ROLE IF EXISTS {}", backend.quote(&name))).await;
+            }
         }
     }
 }
