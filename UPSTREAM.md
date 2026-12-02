@@ -1,6 +1,6 @@
 # Requests for Laravel for Rust
 
-What `tenancy-rust` needs from the framework (`laravel-rust` 0.1.0) and cannot build on its own.
+What `laravel-tenancy` needs from the framework (`laravel-rust` 0.1.0) and cannot build on its own.
 Each request names the missing API, what is blocked, what the package does meanwhile, and a
 **proposed** shape. The shapes are suggestions to start a discussion, not existing APIs.
 

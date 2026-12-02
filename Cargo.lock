@@ -2838,6 +2838,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-tenancy"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "futures-util",
+ "laravel-rust",
+ "laravel-rust-database",
+ "lettre",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spatie-laravel-package-tools",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "laravel-vite-rust"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4231,25 +4250,6 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tenancy-rust"
-version = "0.1.0"
-dependencies = [
- "clap",
- "futures-util",
- "laravel-rust",
- "laravel-rust-database",
- "lettre",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "spatie-laravel-package-tools",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 # The MIT License (MIT)
 
-Copyright (c) 2026 tenancy-rust contributors
+Copyright (c) 2026 ReynoTECH
 
-This project is a port of [archtechx/tenancy](https://github.com/archtechx/tenancy) to
+This project (`laravel-tenancy`) is an unofficial port of [archtechx/tenancy](https://github.com/archtechx/tenancy) to
 Laravel for Rust, and follows its design. The original work is licensed as follows:
 
 > Copyright (c) 2019 Samuel Štancl

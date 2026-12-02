@@ -1,4 +1,6 @@
-# tenancy-rust
+# laravel-tenancy
+
+> Unofficial. A community port of [archtechx/tenancy](https://github.com/archtechx/tenancy) by ReynoTECH. It is not affiliated with Laravel or with Samuel Štancl, the author of the PHP package.
 
 A port of [archtechx/tenancy](https://github.com/archtechx/tenancy) to
 [Laravel for Rust](https://github.com/laravel/rust), built with
@@ -8,8 +10,14 @@ It gives a Laravel for Rust application multi-tenancy: tenants identified from t
 database (or schema) per tenant, and cache, files, queued jobs, sessions and more that follow the
 tenant. What is ported, what is not and why is in [PORT_BACKLOG.md](PORT_BACKLOG.md).
 
-> The package is not published yet. Depend on it by path or git, and pick the database driver on
-> your own `laravel` dependency (the package leaves that to the application).
+> Not on crates.io yet. Depend on it from git, and pick the database driver on your own `laravel`
+> dependency (the package leaves that to the application):
+>
+> ```toml
+> laravel-tenancy = { git = "https://github.com/reynotech/laravel-tenancy-rust" }
+> ```
+>
+> The crate is `laravel-tenancy`; in code it is `tenancy` (`use tenancy::Tenancy;`).
 
 ## The one idea that differs from PHP
 

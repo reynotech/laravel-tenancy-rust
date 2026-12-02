@@ -92,7 +92,7 @@ pub fn builder(tenant_migrations: Migrations) -> ApplicationBuilder {
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
     let (central, template, prefix) = if backend == Backend::Sqlite {
-        let dir = std::env::temp_dir().join(format!("tenancy-rust-{unique}"));
+        let dir = std::env::temp_dir().join(format!("laravel-tenancy-{unique}"));
         std::fs::create_dir_all(&dir).unwrap();
         (
             ConnectionConfig::new("sqlite::memory:").max_connections(1),
@@ -371,7 +371,7 @@ pub async fn database_exists(id: &str) -> bool {
 /// A new empty directory, unique to the caller, for local disks and SQLite files.
 pub fn unique_dir(label: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "tenancy-rust-{label}-{}-{}",
+        "laravel-tenancy-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));

@@ -1,4 +1,4 @@
-# Port backlog: archtechx/tenancy -> tenancy-rust
+# Port backlog: archtechx/tenancy -> laravel-tenancy
 
 Source: the `src/` tree of [archtechx/tenancy](https://github.com/archtechx/tenancy). This file is updated with every change to the port.
 
@@ -164,7 +164,7 @@ Tests: 378 tests (RLS lost-scope guard, sibling scopes, cache tags, mail, route 
 | | PHP | Prio | Notes |
 |---|---|---|---|
 | ✅ | Test suite on 3 backends (SQLite, MySQL 8.4, PostgreSQL 17) + S3 |  | `TENANCY_TEST_DB=mysql|postgres`; Quay `tenancy-mysql` (33081), `tenancy-postgres` (33082) and `tenancy-s3` (33083, an in-memory S3 server plus a sidecar that creates two buckets), all from `docker-compose.yml`. The S3 tests need `--features s3`. |
-| ✅ | git init + LICENSE.md (MIT, crediting archtechx/tenancy) |  | Repository on `main` with the initial commit. The copyright holder is a placeholder (`tenancy-rust contributors`). |
+| ✅ | git init + LICENSE.md (MIT, crediting archtechx/tenancy) |  | Repository on `main` with the initial commit. Copyright holder: ReynoTECH, keeping Samuel Štancl's original notice. |
 | ⛔ | CI on GitHub Actions |  | Dropped by project decision: tests run locally against Quay (`tenancy-mysql`, `tenancy-postgres`). |
 | 🟡 | Framework docs `main` are ahead of laravel-rust 0.1.0 | P3 | Examples that do not compile on 0.1.0: `laravel::exceptions::Status` is `laravel::errors::Status`, `request.query(name)` does not exist (only the typed `query::<T>()`). Always check the registry source of the pinned version, not just the docs. |
 | ✅ | Language |  | Everything in the repository (code, comments, messages, docs) is in English. |

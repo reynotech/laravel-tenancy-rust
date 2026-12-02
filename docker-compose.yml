@@ -1,4 +1,4 @@
-# Database servers for the tenancy-rust integration tests (CREATE/DROP DATABASE per tenant).
+# Database servers for the laravel-tenancy integration tests (CREATE/DROP DATABASE per tenant).
 # Managed by Quay as `tenancy-mysql`, `tenancy-postgres` and `tenancy-s3`: use `quay start|stop|logs <name>`,
 # not `docker compose` by hand.
 services:

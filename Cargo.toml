@@ -1,11 +1,22 @@
 [package]
-name = "tenancy-rust"
+name = "laravel-tenancy"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-description = "Automatic multi-tenancy for Laravel Rust (port of archtechx/tenancy)"
+authors = ["ReynoTECH"]
+description = "Unofficial multi-tenancy for Laravel for Rust: a database per tenant (or RLS), and cache, files, queues and mail that follow the tenant. Port of archtechx/tenancy."
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/reynotech/laravel-tenancy-rust"
+documentation = "https://docs.rs/laravel-tenancy"
+keywords = ["laravel", "tenancy", "multi-tenant", "saas", "database"]
+categories = ["web-programming", "database"]
+exclude = ["/docker-compose.yml", "/scripts", "/PORT_BACKLOG.md", "/target"]
+# Not published yet: remove this line only when releasing.
 publish = false
+
+[package.metadata.docs.rs]
+features = ["sqlite", "mysql", "postgres", "s3"]
 
 [lib]
 name = "tenancy"
