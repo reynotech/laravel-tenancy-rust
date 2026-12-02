@@ -250,6 +250,10 @@ pub struct TenancyConfig {
     /// statement that reaches the connection from user input could otherwise open another
     /// tenant's file. On by default.
     pub disallow_sqlite_attach: bool,
+    /// A directory where each tenant gets its own log files, `<dir>/<id>/<YYYY-MM-DD>.log`, with the
+    /// lines written while its scope was active (`LogChannelBootstrapper`). The application's own
+    /// log channels are unchanged. `None` writes nothing.
+    pub tenant_log_dir: Option<std::path::PathBuf>,
     /// A directory (usually under `public/`) where each tenant gets a symbolic link to the files it
     /// serves, `<dir>/<id> -> <disk>/tenants/<id>/<subdir>` (`tenants:link`). The disk named by
     /// `storage_disk` must be a local one. `None` makes no links.
@@ -298,6 +302,7 @@ impl Default for TenancyConfig {
             check_driver_connections: true,
             disallow_sqlite_attach: true,
             rls: None,
+            tenant_log_dir: None,
             tenant_link_dir: None,
             tenant_link_subdir: "public".into(),
             tenant_url_scheme: "https".into(),
@@ -347,6 +352,7 @@ impl TenancyConfig {
             check_driver_connections: env.get("TENANCY_CHECK_DRIVER_CONNECTIONS").unwrap_or(true),
             disallow_sqlite_attach: env.get("TENANCY_DISALLOW_SQLITE_ATTACH").unwrap_or(true),
             rls: RlsConfig::from_env(env),
+            tenant_log_dir: env.get::<String>("TENANCY_LOG_DIR").map(Into::into),
             tenant_link_dir: env.get::<String>("TENANCY_LINK_DIR").map(Into::into),
             tenant_link_subdir: env
                 .get("TENANCY_LINK_SUBDIR")

@@ -34,6 +34,21 @@ impl Tenancy {
         }
     }
 
+    /// Whether the code runs for the tenant `id`. Use it to authorise a channel whose name carries
+    /// a tenant (`tenant.{tenant}.orders.{order}`): a visitor of one tenant must not be let into
+    /// another tenant's channel just because they can guess its name.
+    ///
+    /// ```ignore
+    /// // Route the channels through a tenant identification middleware: the framework's own
+    /// // `routing.channels(..)` endpoint runs before any tenant is known.
+    /// channels.private("tenant.{tenant}.orders.{order}", |Params((tenant, order)): Params<(String, u64)>| async move {
+    ///     Ok(Tenancy::is(&tenant) && user_may_see(order).await?)
+    /// });
+    /// ```
+    pub fn is(id: &str) -> bool {
+        Self::tenant_id().as_deref() == Some(id)
+    }
+
     pub fn initialized() -> bool {
         Self::tenant_id().is_some()
     }

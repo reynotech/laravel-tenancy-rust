@@ -14,6 +14,14 @@ pub fn service_provider() -> impl ServiceProvider {
             crate::cache::register(app.cache());
             crate::storage_disks::register(app);
             crate::resolvers_cache::register(app);
+            if let Some(dir) = app
+                .config()
+                .section::<TenancyConfig>()
+                .tenant_log_dir
+                .clone()
+            {
+                app.logging().layer(crate::TenantLogLayer::new(dir));
+            }
         })
         .command::<commands::TenantsList>()
         .command::<commands::TenantsCreate>()

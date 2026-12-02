@@ -752,3 +752,28 @@ async fn the_down_command_takes_a_secret(app: Application) {
         .await
         .assert_redirect_to("/whoami");
 }
+
+#[laravel::test(app = create)]
+async fn a_channel_of_another_tenant_is_not_ours(app: Application) {
+    common::prepare(&app).await;
+    let acme = Tenants::create("acme", &[]).await.unwrap();
+    let beta = Tenants::create("beta", &[]).await.unwrap();
+
+    assert!(!Tenancy::is("acme"), "no tenant in the central context");
+    Tenancy::run(&acme, async {
+        assert!(Tenancy::is("acme"));
+        assert!(!Tenancy::is("beta"));
+        assert!(!Tenancy::is(""));
+        // The prefix and the check agree: the channel we name is the one we may enter.
+        assert_eq!(Tenancy::channel("orders.1"), "tenant.acme.orders.1");
+        Tenancy::run(&beta, async {
+            assert!(Tenancy::is("beta"));
+            assert!(!Tenancy::is("acme"));
+        })
+        .await
+        .unwrap();
+        assert!(Tenancy::is("acme"), "back in acme");
+    })
+    .await
+    .unwrap();
+}

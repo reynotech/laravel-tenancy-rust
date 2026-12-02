@@ -28,6 +28,7 @@ mod filesystem;
 mod impersonation;
 mod install;
 mod links;
+mod logs;
 mod middleware;
 mod models;
 mod provider;
@@ -65,6 +66,7 @@ pub use filesystem::TenantDisk;
 pub use impersonation::{Claim, Impersonation, ImpersonationToken};
 pub use laravel::Result;
 pub use links::StorageLinks;
+pub use logs::TenantLogLayer;
 pub use middleware::{
     MAINTENANCE_BYPASS_COOKIE, MAINTENANCE_BYPASS_PARAMETER, SESSION_KEY, TenantResolver,
     check_tenant_for_maintenance_mode, initialize_by_domain, initialize_by_domain_or_subdomain,

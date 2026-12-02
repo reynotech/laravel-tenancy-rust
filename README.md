@@ -135,6 +135,11 @@ only that folder is exposed (`tenants:link` remakes them).
 (`disallow_sqlite_attach`), so a statement built from user input cannot open another tenant's file.
 Queries that bypass the framework (native sqlx) are not covered.
 
+**Logs and broadcasting.** Set `tenant_log_dir` and every line logged inside a tenant scope also
+goes to `<dir>/<id>/<day>.log`, as JSON, next to your normal channels. Broadcast channels are
+prefixed with `Tenancy::channel(name)` and checked with `Tenancy::is(id)` in the channel handler;
+per-tenant broadcast credentials are not possible (connections are fixed at boot).
+
 **Queues, sessions, impersonation.** `Tenancy::resume` and the `tenant_scoped` job middleware
 rebuild the scope in a worker. `scope_sessions` refuses a session that belongs to another tenant.
 `Impersonation` makes one-time, short-lived, hashed login tokens bound to a tenant; the login itself
