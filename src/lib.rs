@@ -20,6 +20,7 @@
 mod assets;
 mod boot_check;
 mod cache;
+mod cache_lock;
 mod cache_tags;
 mod commands;
 mod config;
@@ -50,6 +51,7 @@ mod tenants;
 
 pub use assets::tenant_asset;
 pub use cache::{TenantCacheSettings, TenantCacheStore};
+pub use cache_lock::{cache_lock_on, restore_cache_lock_on};
 pub use cache_tags::{TaggedCache, cache_tags, cache_tags_on};
 pub use commands::{
     TenantsCreate, TenantsDelete, TenantsDown, TenantsImpersonationPurge, TenantsLink, TenantsList,

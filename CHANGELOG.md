@@ -3,6 +3,12 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - Unreleased
+
+### Added
+
+- `cache_lock_on` and `restore_cache_lock_on`: cache locks that are separate per tenant.
+
 ## [0.1.1] - 2026-12-02
 
 ### Changed

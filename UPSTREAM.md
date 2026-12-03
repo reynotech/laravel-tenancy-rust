@@ -115,7 +115,8 @@ tenant with an environment variable is possible but heavy.
 its own owner, and `restore_lock()` has no duration, so it cannot acquire.
 
 **Blocks:** cache locks and `rate_limit` on the per-tenant cache store, whose `Store::acquire_lock`
-receives the owner. It refuses them instead of building a lock that is not safe.
+receives the owner. It refuses them instead of building a lock that is not safe. Meanwhile
+`cache_lock_on` takes a tenant-named lock on the store behind it.
 
 **Proposal:** a public `Repository::lock_for(name, ttl, owner)`.
 

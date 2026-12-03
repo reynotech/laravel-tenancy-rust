@@ -235,6 +235,21 @@ per tenant. `Tenancy::asset_path("css/app.css")` is the address that serves a te
 through `tenant_asset`. `initialize_universal` serves a route on both the central domain and the
 tenants' domains.
 
+**Cache locks.** The `tenant` store cannot take locks. Take them on the store behind it (never on `tenant` itself);
+the tenant goes into the lock's name:
+
+```rust
+let lock = tenancy::cache_lock_on("redis", "invoice-run", 30.seconds())?;
+if lock.acquire().await? {
+    // One holder per tenant. Central code gets a lock of its own.
+    lock.release().await?;
+}
+```
+
+To release it elsewhere (a queued job of the same tenant), pass `lock.owner()` along and use
+`tenancy::restore_cache_lock_on("redis", "invoice-run", &owner)?`. `rate_limit` on the `tenant`
+store is still unsupported.
+
 **Events.** `CreatingTenant`, `TenantCreated`, `CreatingDatabase`, `DatabaseCreated`,
 `MigratingDatabase`, `DatabaseMigrated`, `DatabaseSeeded`, `DeletingTenant`, `DeletingDatabase`,
 `DatabaseDeleted`, `TenantDeleted`, `PendingTenantCreated`, `PendingTenantPulled`,
