@@ -1,6 +1,7 @@
 # Requests for Laravel for Rust
 
-What `laravel-tenancy-rust` needs from the framework (`laravel-rust` 0.1.0) and cannot build on its own.
+What `laravel-tenancy-rust` needs from the framework (`laravel-rust` 0.1.4) and cannot build on its own. Most entries were written against 0.1.0; on
+0.1.4 only migration rollback, `run_command` and the cache locks were checked again.
 Each request names the missing API, what is blocked, what the package does meanwhile, and a
 **proposed** shape. The shapes are suggestions to start a discussion, not existing APIs.
 
@@ -110,14 +111,13 @@ tenant with an environment variable is possible but heavy.
 
 ## 5. Atomic primitives on cache `Repository`
 
-**Missing:** `Lock::new` is private and `Repository` exposes no atomic compare-and-release.
+**Missing:** a way to take a lock on a `Repository` for an owner the caller chooses. `lock()` makes
+its own owner, and `restore_lock()` has no duration, so it cannot acquire.
 
-**Blocks:** cache locks and `rate_limit` on the per-tenant cache store. Building a lock from
-`add` + `get` + `forget` would race, so the tenant store refuses it instead of offering a lock
-that is not safe.
+**Blocks:** cache locks and `rate_limit` on the per-tenant cache store, whose `Store::acquire_lock`
+receives the owner. It refuses them instead of building a lock that is not safe.
 
-**Proposal:** a public `Store::lock(key, ttl) -> Lock` with an owner token, or a public
-`compare_and_delete(key, token)`.
+**Proposal:** a public `Repository::lock_for(name, ttl, owner)`.
 
 ## 6. `storage::disk()` extension point
 
@@ -137,13 +137,12 @@ or make `Disk` a trait object.
 | Request | Why |
 |---|---|
 | Broadcast credentials chosen per call | Per-tenant Reverb apps need `#[event(broadcast)]` and `Channels::via` to take credentials (or a connection added after boot) at the moment of the send. Today connections are config read at boot, so this package supports one Reverb app and tenant-prefixed, authorised channels instead. |
-| Re-export `Migrator` from `laravel-rust` | We depend on the internal crate `laravel-rust-database =0.1.0` for it. |
+| Re-export `Migrator` from `laravel-rust` | We depend on the internal crate `laravel-rust-database 0.1.4` for it. |
 | Migration rollback (`Migrator::rollback`) | Needed for `tenants:rollback` and the `RollingBackDatabase`/`DatabaseRolledBack` events. Already expected by the maintainers. |
 | `refresh_database()` that survives DDL on MySQL | It keeps one transaction per connection and MySQL commits it on DDL, so tenant migrations fail with *unexpected connection status*. Tests on MySQL and PostgreSQL create their own central database instead. |
 | Package providers able to register seeders | A provider cannot add seeders, so tenant seeders must be registered by the application with `with_seeders`. |
 | A string form of `#[model(connection = ...)]` | It only accepts a literal, so the central connection name is fixed to `central`. |
 | Docs `main` match the released version | Examples there use `laravel::exceptions::Status` and `request.query(name)`, which do not exist in 0.1.0 (`laravel::errors::Status`, typed `query::<T>()`). |
-| `spatie-laravel-package-tools` on a newer `laravel-rust` | See below: it pins `laravel-rust =0.1.0`, so this package is stuck on it too. |
 
 ## What stays on our side
 
@@ -151,24 +150,3 @@ Not requests, just limits of the design: tenant-specific model columns (a Rust m
 extended the way an Eloquent one is, so attributes live in the JSON `data` column), per-tenant
 typed config (config is immutable after boot), and the PHP-only integrations (Fortify, Sanctum,
 Telescope).
-
-## Request to `spatie/laravel-package-tools-rust` (drafted, not posted)
-
-**Title:** Allow `laravel-rust` releases newer than 0.1.0
-
-Every release (0.1.0, 0.1.1, 0.1.2) depends on `laravel-rust = "=0.1.0"`, both as a dependency and
-as a dev-dependency. A package built on it cannot use any later framework release: `laravel-rust`
-is at 0.1.4, and a package that needs something from it (a fix, `before_executing`, new config)
-cannot also use package-tools.
-
-I built a multi-tenancy package on it and ran its whole suite (243 tests on SQLite, MySQL 8.4 and
-PostgreSQL 17) against `laravel-rust =0.1.4` with only the pin changed in package-tools'
-`Cargo.toml`. Everything builds and passes, so nothing in package-tools needed to change.
-
-Would you accept either of these?
-
-1. A range, `laravel-rust = ">=0.1.0, <0.2"`, so Cargo picks the one the application already uses
-   (the framework is in beta, so this trades the exact pin for compatibility testing on your side).
-2. A release per framework release, with the pin bumped each time.
-
-`scripts/try-framework.sh <version>` in the tenancy repository repeats the check.

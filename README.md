@@ -11,7 +11,7 @@ database (or schema) per tenant, and cache, files, queued jobs, sessions and mor
 tenant. What is ported, what is not and why is in [PORT_BACKLOG.md](PORT_BACKLOG.md).
 
 > Install it, and pick the database driver on your own `laravel` dependency (the package leaves
-> that to the application):
+> that to the application). Version 0.1.1 and later need `laravel-rust` 0.1.4 or a newer 0.1:
 >
 > ```shell
 > cargo add laravel-tenancy-rust
@@ -295,10 +295,6 @@ quay start tenancy-s3                              # S3 server    on 127.0.0.1:3
 TENANCY_TEST_DB=mysql    cargo test --features sqlite,mysql,postgres,s3
 TENANCY_TEST_DB=postgres cargo test --features sqlite,mysql,postgres,s3
 ```
-
-`scripts/try-framework.sh 0.1.4` runs the suite against another `laravel-rust` release in a
-temporary copy (the package is pinned to 0.1.0 because `spatie-laravel-package-tools` is; see the
-backlog).
 
 The services come from `docker-compose.yml` and run through Quay. Each test builds its own
 application, with its own central database and tenant databases, so tests run in parallel.

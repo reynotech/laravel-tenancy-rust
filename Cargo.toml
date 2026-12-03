@@ -1,6 +1,6 @@
 [package]
 name = "laravel-tenancy-rust"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
 authors = ["ReynoTECH"]
@@ -11,7 +11,7 @@ repository = "https://github.com/reynotech/laravel-tenancy-rust"
 documentation = "https://docs.rs/laravel-tenancy-rust"
 keywords = ["laravel", "tenancy", "multi-tenant", "saas", "database"]
 categories = ["web-programming", "database"]
-exclude = ["/docker-compose.yml", "/scripts", "/PORT_BACKLOG.md", "/target"]
+exclude = ["/docker-compose.yml", "/PORT_BACKLOG.md", "/target"]
 
 [package.metadata.docs.rs]
 features = ["sqlite", "mysql", "postgres", "s3"]
@@ -29,11 +29,10 @@ postgres = ["laravel/database-postgres"]
 s3 = ["laravel/s3"]
 
 [dependencies]
-# spatie-laravel-package-tools 0.1.1 requires exactly laravel-rust 0.1.0.
-laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database"] }
-spatie-laravel-package-tools = { version = "0.1.1", features = ["database"] }
-# `Migrator` is not re-exported by laravel-rust 0.1.0, so reach it through the internal crate.
-laravel-database = { package = "laravel-rust-database", version = "=0.1.0", default-features = false, features = ["database"] }
+laravel = { package = "laravel-rust", version = "0.1.4", default-features = false, features = ["database"] }
+spatie-laravel-package-tools = { version = "0.1.3", features = ["database"] }
+# `Migrator` is not re-exported by laravel-rust 0.1.4, so reach it through the internal crate.
+laravel-database = { package = "laravel-rust-database", version = "0.1.4", default-features = false, features = ["database"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
