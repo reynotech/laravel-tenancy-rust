@@ -9,7 +9,7 @@ pub fn service_provider() -> impl ServiceProvider {
         .config(|config, env| {
             config.set(TenancyConfig::from_env(env));
         })
-        .migrations(laravel::db::migrations!("migrations"))
+        .migrations(migrations())
         .register(|app| {
             crate::cache::register(app.cache());
             crate::storage_disks::register(app);
@@ -74,3 +74,5 @@ pub fn service_provider() -> impl ServiceProvider {
             Ok(())
         })
 }
+
+laravel::db::migrations!(fn migrations = "migrations");

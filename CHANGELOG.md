@@ -3,7 +3,11 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project follows [Semantic Versioning](https://semver.org/).
 
-## [0.1.2] - Unreleased
+## [0.2.0] - 2026-12-03
+
+### Changed
+
+- **Breaking:** requires `laravel-rust` and `laravel-rust-database` 0.2 (they were 0.1.4). The package registers its migrations with the module-level `laravel::db::migrations!(fn ...)` of 0.2, and `TenancyConfig::tenant_migrations` is set from a function like that one.
 
 ### Added
 

@@ -11,7 +11,7 @@ database (or schema) per tenant, and cache, files, queued jobs, sessions and mor
 tenant. What is ported, what is not and why is in [PORT_BACKLOG.md](PORT_BACKLOG.md).
 
 > Install it, and pick the database driver on your own `laravel` dependency (the package leaves
-> that to the application). Version 0.1.1 and later need `laravel-rust` 0.1.4 or a newer 0.1:
+> that to the application). Version 0.2 and later need `laravel-rust` 0.2 (0.1.1 and 0.1.2 need 0.1.4 or a newer 0.1):
 >
 > ```shell
 > cargo add laravel-tenancy-rust
@@ -49,7 +49,7 @@ let app = Application::configure()
         tenancy.central_domains = vec!["example.com".into()];
         tenancy.tenant_url_template = "postgres://app:secret@127.0.0.1/{database}".into();
         // Migrations that run once per tenant (the PHP `database/migrations/tenant`).
-        tenancy.tenant_migrations = laravel::db::migrations!("database/migrations/tenant");
+        tenancy.tenant_migrations = tenant_migrations(); // laravel::db::migrations!(fn tenant_migrations = "database/migrations/tenant"); at module level
     })
     .create();
 ```

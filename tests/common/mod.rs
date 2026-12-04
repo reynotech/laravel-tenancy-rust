@@ -134,24 +134,20 @@ pub fn builder(tenant_migrations: Migrations) -> ApplicationBuilder {
 
 /// Tenants with a `notes` table.
 pub fn with_notes() -> ApplicationBuilder {
-    finish(builder(laravel::db::migrations!("tests/tenant_migrations")))
+    finish(builder(tests_tenant_migrations()))
 }
 
 /// Tenants and the central database both have a `members` table, for resource syncing.
 /// `register` runs in a provider of the test application, where the sync is set up.
 pub fn with_resources(register: fn(&mut laravel::container::Registrar)) -> ApplicationBuilder {
     finish(
-        builder(laravel::db::migrations!("tests/resource_tenant_migrations")).with_providers(
-            move |providers| {
-                providers.add(
-                    spatie_package_tools::Package::new("tenancy-tests")
-                        .migrations(laravel::db::migrations!(
-                            "tests/resource_central_migrations"
-                        ))
-                        .register(register),
-                );
-            },
-        ),
+        builder(tests_resource_tenant_migrations()).with_providers(move |providers| {
+            providers.add(
+                spatie_package_tools::Package::new("tenancy-tests")
+                    .migrations(tests_resource_central_migrations())
+                    .register(register),
+            );
+        }),
     )
 }
 
@@ -193,7 +189,7 @@ fn database_queue(
         builder.with_providers(|providers| {
             providers.add(
                 spatie_package_tools::Package::new("tenancy-queue-tests")
-                    .migrations(laravel::db::migrations!("tests/queue_central_migrations")),
+                    .migrations(tests_queue_central_migrations()),
             );
         })
     } else {
@@ -218,7 +214,7 @@ pub fn with_rls() -> ApplicationBuilder {
     let builder = with_notes().with_providers(|providers| {
         providers.add(
             spatie_package_tools::Package::new("tenancy-rls-tests")
-                .migrations(laravel::db::migrations!("tests/rls_central_migrations")),
+                .migrations(tests_rls_central_migrations()),
         );
     });
     if backend() != Backend::Postgres {
@@ -245,9 +241,7 @@ pub fn rls_available() -> bool {
 
 /// Tenants whose migration always fails.
 pub fn with_failing_migration() -> ApplicationBuilder {
-    finish(builder(laravel::db::migrations!(
-        "tests/failing_migrations"
-    )))
+    finish(builder(tests_failing_migrations()))
 }
 
 /// SQLite refreshes the in-memory central database for us. Server backends do not use
@@ -421,3 +415,10 @@ pub async fn schema_exists(name: &str) -> bool {
         .unwrap();
     count.unwrap_or(0) > 0
 }
+
+laravel::db::migrations!(fn tests_tenant_migrations = "tests/tenant_migrations");
+laravel::db::migrations!(fn tests_resource_tenant_migrations = "tests/resource_tenant_migrations");
+laravel::db::migrations!(fn tests_resource_central_migrations = "tests/resource_central_migrations");
+laravel::db::migrations!(fn tests_queue_central_migrations = "tests/queue_central_migrations");
+laravel::db::migrations!(fn tests_rls_central_migrations = "tests/rls_central_migrations");
+laravel::db::migrations!(fn tests_failing_migrations = "tests/failing_migrations");

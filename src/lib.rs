@@ -4,17 +4,21 @@
 //! ```no_run
 //! use laravel::Application;
 //!
-//! let app = Application::configure()
-//!     .with_providers(|providers| {
-//!         providers.add(tenancy::service_provider());
-//!     })
-//!     .with_config(|config, _| {
-//!         let tenancy = config.section_mut::<tenancy::TenancyConfig>();
-//!         tenancy.central_domains = vec!["example.com".into()];
-//!         tenancy.tenant_url_template = "postgres://app@127.0.0.1/{database}".into();
-//!         tenancy.tenant_migrations = laravel::db::migrations!("tests/tenant_migrations");
-//!     })
-//!     .create();
+//! laravel::db::migrations!(fn tenant_migrations = "tests/tenant_migrations");
+//!
+//! fn main() {
+//!     let app = Application::configure()
+//!         .with_providers(|providers| {
+//!             providers.add(tenancy::service_provider());
+//!         })
+//!         .with_config(|config, _| {
+//!             let tenancy = config.section_mut::<tenancy::TenancyConfig>();
+//!             tenancy.central_domains = vec!["example.com".into()];
+//!             tenancy.tenant_url_template = "postgres://app@127.0.0.1/{database}".into();
+//!             tenancy.tenant_migrations = tenant_migrations();
+//!         })
+//!         .create();
+//! }
 //! ```
 
 mod assets;

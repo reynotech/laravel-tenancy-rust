@@ -305,7 +305,8 @@ pub struct TenancyConfig {
     /// Prefix of the runtime connection registered for each tenant.
     pub connection_prefix: String,
     /// Migrations that run once per tenant database (the PHP `database/migrations/tenant`).
-    /// Set them with `laravel::db::migrations!("database/migrations/tenant")`.
+    /// Declare them with `laravel::db::migrations!(fn tenant_migrations = "database/migrations/tenant");` and set
+    /// `tenant_migrations()`.
     pub tenant_migrations: Migrations,
 }
 
