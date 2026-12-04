@@ -91,6 +91,21 @@ route.middleware(initialize_by_domain).group(|route| {       // or by subdomain,
 `Tenants::create` is all or nothing: if any step fails, the tenant, its domains and its database
 are removed again.
 
+## Features
+
+| Area | What you get | Where |
+|---|---|---|
+| Identification | By domain, subdomain, path, header or query, origin, or your own resolver; optional cache | [What is in it](#what-is-in-it) |
+| Isolation | A database or PostgreSQL schema per tenant, optional database role per tenant, or one database with row-level security (PostgreSQL) | [What is in it](#what-is-in-it) |
+| Migrations and seeding | Run for every tenant or a chosen list, preview, rebuild | [Tenant migrations](#tenant-migrations) |
+| Files | A confined folder per tenant, or the tenant's own `local` or `s3` disk | [Per-tenant disks](#per-tenant-disks) |
+| Lifecycle | Queued creation and deletion, pending pool, maintenance mode, events | [What is in it](#what-is-in-it) |
+| Tenant-scoped services | Cache, cache tags, cache locks, queued jobs, sessions, mail, logs, broadcasting, config | [What is in it](#what-is-in-it) |
+| Across tenants | Resource syncing, impersonation, safe redirects between domains | [What is in it](#what-is-in-it) |
+| Console | `tenants:*` commands | [Commands](#commands) |
+
+Not available: see [Limits worth knowing](#limits-worth-knowing).
+
 ## What is in it
 
 **Identification.** `initialize_by_domain`, `initialize_by_subdomain`,
@@ -257,6 +272,148 @@ store is still unsupported.
 `StorageDiskFailed`, `TenantProvisioningFailed`, `TenantDeletionFailed`, `ResourceAttached`, `ResourceDetached`, `ResourceSynced`. A listener that
 fails stops the step and the creation rolls back.
 
+## Tenant migrations
+
+Tenant migrations run in every tenant database. Keep them apart from the central ones, in
+`database/migrations/tenant`.
+
+```rust
+// database/migrations/tenant/2026_12_01_000001_create_notes_table.rs
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("notes", |table| {
+            table.id();
+            table.string("body");
+        })
+        .await
+}
+```
+
+```rust
+// At module level.
+laravel::db::migrations!(fn tenant_migrations = "database/migrations/tenant");
+
+// Inside `with_config`.
+tenancy.tenant_migrations = tenant_migrations();
+```
+
+Migrations are compiled into the binary and run in name order. Cargo does not notice a file that
+was added or removed, so tell it to watch the folder in your application's `build.rs`:
+
+```rust
+fn main() {
+    println!("cargo::rerun-if-changed=database/migrations/tenant");
+}
+```
+
+In production, deploy the new binary first and then run `tenants:migrate`.
+
+```shell
+laravel tenants:migrate --pretend             # list what would run, change nothing
+laravel tenants:migrate                       # every tenant
+laravel tenants:migrate --tenants acme,globex # only these
+laravel tenants:migrate --seed                # seed each tenant after migrating it
+laravel tenants:migrate-fresh --force         # rebuild from scratch: DESTROYS tenant data
+```
+
+From code: `Tenants::migrate(&config, "acme", |name| println!("{name}")).await?` returns how many ran.
+
+How it behaves:
+
+- **New tenants** are migrated by `Tenants::create`. If a migration fails, the tenant is removed.
+- **Existing tenants** are migrated one at a time. Without `--tenants`, those still being
+  provisioned or deleted are skipped.
+- **It stops at the first failure.** Tenants already done stay migrated and the rest are not
+  touched. Fix the migration and run the command again: what already ran is not repeated.
+- **A failed migration** that takes `&mut AnyTransaction` is rolled back. On MySQL a DDL statement
+  commits, so changes made before the failure can stay. One that takes `&AnyConnection` runs
+  without a transaction.
+- **There is no rollback.** Migrations only run forward: to undo one, add another.
+- **Row-level security mode** has one shared database: use `migrate`, and then `tenants:rls` when
+  you added a table.
+
+## Per-tenant disks
+
+`TenantDisk` is what tenant code uses instead of `storage::disk()`. **The plain `storage::disk()`
+is not tenant-aware: inside a tenant it silently reaches the shared disk.**
+
+First name the shared disk, in `with_config` or with `TENANCY_STORAGE_DISK`:
+
+```rust
+tenancy.storage_disk = Some("local".into());
+```
+
+A tenant with no disk of its own uses it, under `tenants/<id>/`. To give a tenant its own disk for
+a purpose (`media`, `exports`, `backups`...), save one:
+
+```rust
+use tenancy::{DiskSettings, Secret, StorageDisk};
+
+// An S3-compatible bucket (needs the `s3` feature).
+StorageDisk::create_for(
+    "acme",                 // tenant id
+    "Acme bucket",          // label
+    DiskSettings::S3 {
+        bucket: "acme-media".into(),
+        region: "us-east-1".into(),
+        endpoint: None,     // set it for MinIO, R2 and the like
+        key: access_key,
+        secret: Secret::new(secret_key),
+        path_style: false,
+        public_url: None,
+    },
+    "media",                // purpose: letters, numbers, `_` and `-`
+    true,                   // the default disk for this purpose
+    "",                     // folder inside the disk, empty for its root
+)
+.await?;
+
+// A directory on the server. It must be inside one of `storage_local_roots`.
+StorageDisk::create_for(
+    "acme",
+    "Acme exports",
+    DiskSettings::Local { root: "/srv/tenants/acme".into() },
+    "exports",
+    true,
+    "",
+)
+.await?;
+```
+
+Then use it inside the tenant's scope:
+
+```rust
+Tenancy::run(&tenant, async {
+    TenantDisk::for_purpose("media").put("logo.png", bytes).await
+})
+.await??; // the first `?` is the scope's, the second is the disk's
+```
+
+`TenantDisk::disk("name")` uses one shared disk, always under `tenants/<id>/`.
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `storage_disk` | `TENANCY_STORAGE_DISK` | none |
+| `storage_local_roots` | `TENANCY_STORAGE_LOCAL_ROOTS` (comma separated) | empty: no `local` disks allowed |
+| `storage_allow_private_endpoints` | `TENANCY_STORAGE_ALLOW_PRIVATE_ENDPOINTS` | `false` |
+| `storage_cache_ttl` | none | 30 seconds |
+
+Worth knowing:
+
+- Settings, credentials included, are stored encrypted in `tenant_storage_disks`.
+- `local` roots must be absolute, without `..`, and cannot leave the allowed roots through a
+  symlink. S3 endpoints that resolve to loopback or private addresses are refused unless
+  `storage_allow_private_endpoints` (for development, a local MinIO for example). The resolved
+  address is not pinned, so DNS rebinding is not fully covered.
+- A new default replaces the previous one, whose row is kept. **Files are not moved.**
+- Other processes can keep using the previous disk for up to `storage_cache_ttl`.
+- Deleting a tenant deletes `tenants/<id>/` on the shared disk and its disk rows, but **never the
+  files on the tenant's own disks**.
+- `laravel tenants:storage:verify [--tenants a,b]` writes, reads and deletes a probe file on every
+  configured disk and exits 1 if one fails. Schedule it yourself.
+
 ## Commands
 
 | Command | Does |
@@ -297,6 +454,7 @@ These come from what Laravel for Rust 0.1 offers. The backlog has the details, a
   put a *model* in a job's fields: the worker reads it before any middleware runs, on the central
   connection, so the job fails (or reads the wrong row). Carry the key and load it in `handle`.
 - **`storage::disk()` is not tenant-aware** (`Disk` has no extension point): use `TenantDisk`.
+- **No `tenants:rollback`:** Laravel for Rust migrations only run forward.
 - **`tenants:run` and cache locks** need framework APIs that are private today.
 
 ## Developing
